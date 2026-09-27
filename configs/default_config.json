@@ -1,0 +1,41 @@
+{
+  "_description": "Default configuration settings for all ERNIE-RNA MCP scripts",
+  "_usage": "This file contains shared defaults that can be overridden by specific script configs",
+
+  "general": {
+    "device": "cpu",
+    "use_mock_mode": true,
+    "output_base_dir": "./results",
+    "checkpoint_base_dir": "./checkpoint"
+  },
+
+  "paths": {
+    "repo_root": "./repo/ERNIE-RNA",
+    "checkpoint_root": "./checkpoint",
+    "ernie_rna_checkpoint": "./checkpoint/ERNIE-RNA_checkpoint/ERNIE-RNA_pretrain.pt",
+    "examples_data": "./examples/data"
+  },
+
+  "device_options": {
+    "cpu": "cpu",
+    "gpu": "cuda:0",
+    "auto": "auto"
+  },
+
+  "supported_file_formats": {
+    "input": [".txt", ".fasta", ".fa", ".fas"],
+    "output": [".npz", ".npy", ".csv", ".txt", ".ct"]
+  },
+
+  "mock_mode": {
+    "enabled_by_default": true,
+    "reason": "Real models not downloaded by default",
+    "download_instructions": "See README.md for model download links"
+  },
+
+  "logging": {
+    "level": "INFO",
+    "show_progress": true,
+    "show_warnings": true
+  }
+}

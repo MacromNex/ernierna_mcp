@@ -1,0 +1,34 @@
+{
+  "_description": "Configuration for RNA embedding extraction using ERNIE-RNA",
+  "_source": "Extracted from examples/use_case_1_rna_embedding.py",
+
+  "model": {
+    "embedding_dim": 768,
+    "max_sequence_length": 1022,
+    "num_attention_heads": 12,
+    "checkpoint_path": "./checkpoint/ERNIE-RNA_checkpoint/",
+    "model_filename": "ERNIE-RNA_pretrain.pt"
+  },
+
+  "processing": {
+    "device": "cpu",
+    "use_mock_mode": false,
+    "batch_size": 1
+  },
+
+  "output": {
+    "format": "npz",
+    "include_sequences": true,
+    "include_attention": true,
+    "compression": true
+  },
+
+  "nucleotide_mapping": {
+    "A": 5,
+    "C": 7,
+    "G": 4,
+    "T": 6,
+    "U": 6,
+    "N": 3
+  }
+}

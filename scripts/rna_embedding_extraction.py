@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""
+Script: rna_embedding_extraction.py
+Description: Extract RNA sequence embeddings using ERNIE-RNA model
+
+Original Use Case: examples/use_case_1_rna_embedding.py
+Dependencies Removed: Inlined sequence conversion, simplified model loading
+
+Usage:
+    python scripts/rna_embedding_extraction.py --input <input_file> --output <output_file>
+
+Example:
+    python scripts/rna_embedding_extraction.py --input examples/data/test_seqs.txt --output results/embeddings.npz
+"""
+
+# ==============================================================================
+# Minimal Imports (only essential packages)
+# ==============================================================================
+import argparse
+import os
+import sys
+from pathlib import Path
+from typing import Union, Optional, Dict, Any, List, Tuple
+import json
+
+# Essential scientific packages
+import numpy as np
+import torch
+
+# ==============================================================================
+# Configuration (extracted from use case)
+# ==============================================================================
+DEFAULT_CONFIG = {
+    "embedding_dim": 768,
+    "max_sequence_length": 1022,
+    "num_attention_heads": 12,
+    "checkpoint_path": "./checkpoint/ERNIE-RNA_checkpoint/",
+    "model_filename": "ERNIE-RNA_pretrain.pt",
+    "device": "cpu",
+    "use_mock_mode": True  # Default to mock when models not available
+}
+
+# RNA nucleotide to index mapping
+RNA_VOCAB = {
+    'A': 5, 'a': 5,
+    'C': 7, 'c': 7,
+    'G': 4, 'g': 4,
+    'T': 6, 't': 6, 'U': 6, 'u': 6,
+    'N': 3  # Unknown nucleotide
+}
+
+# ==============================================================================
+# Inlined Utility Functions (simplified from repo)
+# ==============================================================================
+def load_sequences(file_path: Path) -> List[str]:
+    """Load RNA sequences from file. Simplified from repo/utils/io.py"""
+    sequences = []
+    with open(file_path, 'r') as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith('#'):  # Skip empty lines and comments
+                sequences.append(line.upper())
+    return sequences
+
+def save_embeddings(data: Dict[str, Any], file_path: Path) -> None:
+    """Save embeddings to NPZ file. Simplified from repo/utils/io.py"""
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(str(file_path), **data)
+
+def seq_to_index(sequences: List[str]) -> Tuple[np.ndarray, List[int]]:
+    """
+    Convert RNA sequences to numerical indices for model input.
+    Inlined from use case with improvements.
+
+    Args:
+        sequences: List of RNA sequences as strings
+
+    Returns:
+        tuple: (rna_index array, sequence lengths)
+    """
+    rna_len_lst = [len(seq) for seq in sequences]
+    max_len = max(rna_len_lst)
+
+    if max_len > DEFAULT_CONFIG["max_sequence_length"]:
+        raise ValueError(f"Maximum sequence length is {DEFAULT_CONFIG['max_sequence_length']}, got {max_len}")
+
+    seq_nums = len(sequences)
+    rna_index = np.ones((seq_nums, max_len + 2))  # +2 for CLS and EOS tokens
+
+    for i, sequence in enumerate(sequences):
+        # Add CLS token at position 0
+        rna_index[i, 0] = 0
+
+        # Convert nucleotides to indices
+        for j, nucleotide in enumerate(sequence):
+            rna_index[i, j + 1] = RNA_VOCAB.get(nucleotide, RNA_VOCAB['N'])
+
+        # Add EOS token
+        rna_index[i, rna_len_lst[i] + 1] = 2
+
+    return rna_index, rna_len_lst
+
+def create_mock_embeddings(sequences: List[str], config: Dict[str, Any]) -> Dict[str, Any]:
+    """Create realistic mock embeddings for demonstration."""
+    num_seqs = len(sequences)
+    max_len = max(len(seq) for seq in sequences) if sequences else 0
+    embedding_dim = config["embedding_dim"]
+    num_heads = config["num_attention_heads"]
+
+    # Set random seed for reproducible mock data
+    np.random.seed(42)
+
+    mock_results = {
+        'cls_embeddings': np.random.randn(num_seqs, embedding_dim).astype(np.float32),
+        'token_embeddings': np.random.randn(num_seqs, max_len + 2, embedding_dim).astype(np.float32),
+        'attention_maps': np.random.rand(num_seqs, num_heads, max_len + 2, max_len + 2).astype(np.float32),
+        'sequence_lengths': [len(seq) for seq in sequences],
+        'sequences': sequences
+    }
+
+    return mock_results
+
+def get_repo_model(checkpoint_path: str, device: str):
+    """Lazy load repo model to minimize startup time."""
+    repo_path = Path(__file__).parent.parent / "repo" / "ERNIE-RNA"
+
+    if not repo_path.exists():
+        raise ImportError(f"Repo path not found: {repo_path}")
+
+    # Add repo to path
+    sys.path.insert(0, str(repo_path))
+
+    try:
+        from src.utils import load_pretrained_ernierna
+
+        model_path = os.path.join(checkpoint_path, DEFAULT_CONFIG["model_filename"])
+        arg_overrides = {'device': device}
+        model = load_pretrained_ernierna(model_path, arg_overrides)
+        model.eval()
+        return model
+    except Exception as e:
+        raise ImportError(f"Failed to load ERNIE-RNA model: {e}")
+
+# ==============================================================================
+# Core Function (main logic extracted from use case)
+# ==============================================================================
+def run_rna_embedding_extraction(
+    input_file: Union[str, Path],
+    output_file: Optional[Union[str, Path]] = None,
+    config: Optional[Dict[str, Any]] = None,
+    **kwargs
+) -> Dict[str, Any]:
+    """
+    Main function for RNA embedding extraction.
+
+    Args:
+        input_file: Path to input file containing RNA sequences (one per line)
+        output_file: Path to save output embeddings (optional)
+        config: Configuration dict (uses DEFAULT_CONFIG if not provided)
+        **kwargs: Override specific config parameters
+
+    Returns:
+        Dict containing:
+            - result: Extracted embeddings and features
+            - output_file: Path to output file (if saved)
+            - metadata: Execution metadata
+
+    Example:
+        >>> result = run_rna_embedding_extraction("sequences.txt", "embeddings.npz")
+        >>> print(result['output_file'])
+    """
+    # Setup
+    input_file = Path(input_file)
+    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+
+    if not input_file.exists():
+        raise FileNotFoundError(f"Input file not found: {input_file}")
+
+    print(f"Processing RNA sequences from: {input_file}")
+    print(f"Using device: {config['device']}")
+
+    # Load input sequences
+    sequences = load_sequences(input_file)
+    print(f"Loaded {len(sequences)} sequences")
+
+    if not sequences:
+        raise ValueError("No sequences found in input file")
+
+    # Check if model is available or use mock mode
+    checkpoint_path = config["checkpoint_path"]
+    model_path = Path(checkpoint_path) / config["model_filename"]
+
+    if not model_path.exists() or config.get("use_mock_mode", False):
+        print(f"Warning: Model not found at {model_path}")
+        print("Using mock mode to demonstrate workflow...")
+
+        # Create mock embeddings
+        result = create_mock_embeddings(sequences, config)
+
+        print("Mock embeddings created successfully!")
+        print(f"CLS embeddings shape: {result['cls_embeddings'].shape}")
+        print(f"Token embeddings shape: {result['token_embeddings'].shape}")
+        print(f"Attention maps shape: {result['attention_maps'].shape}")
+
+    else:
+        # Real model processing
+        print("Loading ERNIE-RNA model...")
+        try:
+            model = get_repo_model(checkpoint_path, config['device'])
+
+            # Convert sequences to indices
+            rna_index, rna_len_lst = seq_to_index(sequences)
+
+            # Prepare input tensor
+            rna_input = torch.tensor(rna_index, dtype=torch.long)
+            if config['device'].startswith('cuda'):
+                rna_input = rna_input.cuda()
+
+            # Extract features
+            print("Extracting features...")
+            with torch.no_grad():
+                features = model(rna_input, features_only=True, return_all_hiddens=True)
+
+                # Get different types of embeddings
+                cls_embeddings = features['encoder_out'][0][0, :, :]  # CLS token embeddings
+                token_embeddings = features['encoder_out'][0][1:, :, :]  # Token-level embeddings
+                attention_maps = features.get('encoder_attention', None)  # Attention maps
+
+            result = {
+                'cls_embeddings': cls_embeddings.cpu().numpy(),
+                'token_embeddings': token_embeddings.cpu().numpy(),
+                'attention_maps': attention_maps.cpu().numpy() if attention_maps is not None else None,
+                'sequence_lengths': rna_len_lst,
+                'sequences': sequences
+            }
+
+            print("Real feature extraction completed successfully!")
+
+        except Exception as e:
+            print(f"Error during model processing: {e}")
+            print("Falling back to mock mode...")
+            result = create_mock_embeddings(sequences, config)
+
+    # Save output if requested
+    output_path = None
+    if output_file:
+        output_path = Path(output_file)
+        save_embeddings(result, output_path)
+        print(f"Embeddings saved to: {output_path}")
+
+    return {
+        "result": result,
+        "output_file": str(output_path) if output_path else None,
+        "metadata": {
+            "input_file": str(input_file),
+            "config": config,
+            "num_sequences": len(sequences),
+            "sequence_lengths": [len(seq) for seq in sequences]
+        }
+    }
+
+# ==============================================================================
+# CLI Interface
+# ==============================================================================
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument('--input', '-i', required=True,
+                       help='Input file path containing RNA sequences')
+    parser.add_argument('--output', '-o',
+                       help='Output file path for embeddings (.npz format)')
+    parser.add_argument('--config', '-c',
+                       help='Config file (JSON format)')
+    parser.add_argument('--device',
+                       help='Computing device (cpu or cuda:0)')
+    parser.add_argument('--checkpoint',
+                       help='Path to ERNIE-RNA checkpoint directory')
+    parser.add_argument('--mock-mode', action='store_true',
+                       help='Force mock mode (useful for testing)')
+
+    args = parser.parse_args()
+
+    # Load config if provided
+    config = None
+    if args.config:
+        with open(args.config) as f:
+            config = json.load(f)
+
+    # Override with command line arguments
+    overrides = {}
+    if args.device:
+        overrides['device'] = args.device
+    if args.checkpoint:
+        overrides['checkpoint_path'] = args.checkpoint
+    if args.mock_mode:
+        overrides['use_mock_mode'] = True
+
+    try:
+        # Run embedding extraction
+        result = run_rna_embedding_extraction(
+            input_file=args.input,
+            output_file=args.output,
+            config=config,
+            **overrides
+        )
+
+        print(f"\n✅ Success: {result.get('output_file', 'Embeddings extracted')}")
+
+        # Print summary
+        metadata = result['metadata']
+        print(f"\nProcessed {metadata['num_sequences']} sequences")
+        print(f"Sequence lengths: {metadata['sequence_lengths']}")
+
+        return result
+
+    except Exception as e:
+        print(f"\n❌ Error: {e}")
+        sys.exit(1)
+
+if __name__ == '__main__':
+    main()

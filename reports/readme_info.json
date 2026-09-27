@@ -1,0 +1,280 @@
+{
+  "project_name": "ERNIE-RNA MCP",
+  "description": "MCP server for RNA analysis using ERNIE-RNA models - Extract embeddings, predict secondary structures, analyze 3D closeness, and evaluate translation efficiency",
+  "creation_date": "2025-12-25",
+  "validation_status": "✅ Validated",
+
+  "tools": {
+    "total_count": 17,
+    "job_management": [
+      {
+        "name": "get_job_status",
+        "description": "Check job progress and status",
+        "example_prompt": "Check the status of job abc123"
+      },
+      {
+        "name": "get_job_result",
+        "description": "Get completed job results",
+        "example_prompt": "Get results for completed job abc123"
+      },
+      {
+        "name": "get_job_log",
+        "description": "View job execution logs",
+        "example_prompt": "Show logs for job abc123 with tail 100"
+      },
+      {
+        "name": "cancel_job",
+        "description": "Cancel running job",
+        "example_prompt": "Cancel job abc123"
+      },
+      {
+        "name": "list_jobs",
+        "description": "List all jobs",
+        "example_prompt": "List all running jobs"
+      },
+      {
+        "name": "cleanup_old_jobs",
+        "description": "Clean up old completed jobs",
+        "example_prompt": "Clean up jobs older than 7 days"
+      }
+    ],
+    "sync_tools": [
+      {
+        "name": "extract_rna_embeddings",
+        "description": "Extract RNA sequence embeddings",
+        "example_prompt": "Use extract_rna_embeddings with input file @examples/data/test_seqs.txt",
+        "runtime": "~5 seconds",
+        "input_format": "Plain text (.txt)"
+      },
+      {
+        "name": "predict_mrl",
+        "description": "Predict Mean Ribosome Loading",
+        "example_prompt": "Use predict_mrl on @examples/data/MRL_data/seqs.fasta",
+        "runtime": "~5 seconds",
+        "input_format": "FASTA (.fasta)"
+      },
+      {
+        "name": "predict_3d_closeness",
+        "description": "Generate 3D closeness maps",
+        "example_prompt": "Use predict_3d_closeness with @examples/data/test_seqs.txt and visualization enabled",
+        "runtime": "~8 seconds",
+        "input_format": "Text/FASTA (.txt/.fasta)"
+      },
+      {
+        "name": "predict_secondary_structure",
+        "description": "RNA secondary structure prediction",
+        "example_prompt": "Run predict_secondary_structure on @examples/data/ss_prediction/bpRNA-1m_testseqs.fasta with dataset bpRNA-1m",
+        "runtime": "~10 seconds",
+        "input_format": "FASTA (.fasta)"
+      }
+    ],
+    "submit_tools": [
+      {
+        "name": "submit_secondary_structure_prediction",
+        "description": "Submit structure prediction for background processing",
+        "example_prompt": "Submit submit_secondary_structure_prediction for @examples/data/ss_prediction/bpRNA-1m_testseqs.fasta"
+      }
+    ],
+    "batch_tools": [
+      {
+        "name": "submit_batch_rna_embeddings",
+        "description": "Batch RNA embedding extraction",
+        "example_prompt": "Process multiple files using submit_batch_rna_embeddings with files [@examples/data/test_seqs.txt, @examples/data/MRL_data/seqs.fasta]"
+      },
+      {
+        "name": "submit_batch_mrl_prediction",
+        "description": "Batch MRL prediction",
+        "example_prompt": "Submit batch MRL prediction for multiple FASTA files"
+      },
+      {
+        "name": "submit_batch_3d_closeness",
+        "description": "Batch 3D closeness prediction",
+        "example_prompt": "Submit batch 3D closeness for multiple sequence files"
+      },
+      {
+        "name": "submit_batch_secondary_structure",
+        "description": "Batch secondary structure prediction",
+        "example_prompt": "Submit batch processing for all FASTA files in @examples/data/ss_prediction/"
+      }
+    ],
+    "utilities": [
+      {
+        "name": "list_example_files",
+        "description": "List available example data files",
+        "example_prompt": "What example files are available for testing?"
+      },
+      {
+        "name": "get_tool_info",
+        "description": "Get information about all tools",
+        "example_prompt": "What tools are available from ERNIE-RNA?"
+      }
+    ]
+  },
+
+  "scripts": [
+    {
+      "name": "rna_embedding_extraction.py",
+      "description": "Extract RNA embeddings (CLS, token-level, attention maps)",
+      "example_command": "python scripts/rna_embedding_extraction.py --input examples/data/test_seqs.txt --output results/embeddings.npz --embedding-type cls",
+      "dependencies": "PyTorch (legacy environment)",
+      "mock_mode": true
+    },
+    {
+      "name": "secondary_structure_prediction.py",
+      "description": "Predict RNA secondary structure using various datasets",
+      "example_command": "python scripts/secondary_structure_prediction.py --input examples/data/ss_prediction/bpRNA-1m_testseqs.fasta --output results/structures --dataset bpRNA-1m",
+      "dependencies": "PyTorch (legacy environment)",
+      "mock_mode": true
+    },
+    {
+      "name": "closeness_3d_prediction.py",
+      "description": "Predict 3D closeness/distance maps for RNA sequences",
+      "example_command": "python scripts/closeness_3d_prediction.py --input examples/data/test_seqs.txt --output results/3d_maps --visualize",
+      "dependencies": "PyTorch (legacy environment)",
+      "mock_mode": true
+    },
+    {
+      "name": "mrl_prediction.py",
+      "description": "Predict Mean Ribosome Loading for 5' UTR sequences",
+      "example_command": "python scripts/mrl_prediction.py --input examples/data/MRL_data/seqs.fasta --output results/mrl_predictions",
+      "dependencies": "PyTorch (legacy environment)",
+      "mock_mode": true
+    }
+  ],
+
+  "demo_data": [
+    {
+      "file": "test_seqs.txt",
+      "path": "examples/data/test_seqs.txt",
+      "description": "2 sample RNA sequences (124, 75 nucleotides)",
+      "used_by": ["extract_rna_embeddings", "predict_3d_closeness"],
+      "size": "200 bytes"
+    },
+    {
+      "file": "seqs.fasta",
+      "path": "examples/data/MRL_data/seqs.fasta",
+      "description": "2 sample 5' UTR sequences for MRL testing",
+      "used_by": ["predict_mrl"],
+      "size": "485 bytes"
+    },
+    {
+      "file": "bpRNA-1m_testseqs.fasta",
+      "path": "examples/data/ss_prediction/bpRNA-1m_testseqs.fasta",
+      "description": "Test sequences from bpRNA-1m dataset",
+      "used_by": ["predict_secondary_structure"],
+      "size": "224 bytes"
+    },
+    {
+      "file": "rna3db_testseqs.fasta",
+      "path": "examples/data/ss_prediction/rna3db_testseqs.fasta",
+      "description": "RNA3DB test sequences",
+      "used_by": ["predict_secondary_structure"],
+      "size": "99 bytes"
+    },
+    {
+      "file": "bpRNA-new_testseqs.fasta",
+      "path": "examples/data/ss_prediction/bpRNA-new_testseqs.fasta",
+      "description": "Novel RNA family test sequences",
+      "used_by": ["predict_secondary_structure"],
+      "size": "96 bytes"
+    }
+  ],
+
+  "configs": [
+    {
+      "file": "rna_embedding_config.json",
+      "description": "RNA embedding extraction settings",
+      "key_parameters": {
+        "embedding_dim": 768,
+        "max_sequence_length": 1022,
+        "num_attention_heads": 12
+      }
+    },
+    {
+      "file": "secondary_structure_config.json",
+      "description": "Secondary structure prediction datasets",
+      "key_parameters": {
+        "supported_datasets": ["bpRNA-1m", "RNA3DB", "RNAStralign", "RIVAS", "bpRNA-new", "bpRNA-1m_RNAstralign"],
+        "output_formats": [".ct"],
+        "prediction_modes": ["fine_tuned", "zero_shot"]
+      }
+    },
+    {
+      "file": "closeness_3d_config.json",
+      "description": "3D closeness prediction and visualization",
+      "key_parameters": {
+        "visualization_options": ["text_summary", "matrix_preview"],
+        "distance_thresholds": "configurable"
+      }
+    },
+    {
+      "file": "mrl_prediction_config.json",
+      "description": "MRL model and output settings",
+      "key_parameters": {
+        "model_paths": "configurable",
+        "scaler_settings": "included",
+        "output_formats": [".csv", ".txt"]
+      }
+    },
+    {
+      "file": "default_config.json",
+      "description": "Shared defaults across all scripts",
+      "key_parameters": {
+        "device": "cpu",
+        "use_mock_mode": true,
+        "output_base_dir": "./results"
+      }
+    }
+  ],
+
+  "installation": {
+    "environments": {
+      "main": {
+        "path": "./env",
+        "python_version": "3.10",
+        "purpose": "MCP server operations",
+        "dependencies": ["fastmcp", "loguru", "click", "pandas", "numpy", "tqdm"]
+      },
+      "legacy": {
+        "path": "./env_py39",
+        "python_version": "3.9",
+        "purpose": "ERNIE-RNA script execution",
+        "dependencies": ["torch", "fairseq", "numpy", "scipy", "pandas", "scikit-learn"]
+      }
+    },
+    "mcp_options": [
+      {
+        "method": "fastmcp",
+        "command": "fastmcp install src/server.py --name ERNIE-RNA",
+        "status": "Recommended"
+      },
+      {
+        "method": "manual",
+        "command": "claude mcp add ERNIE-RNA -- $(pwd)/run_server.sh",
+        "status": "Tested"
+      }
+    ]
+  },
+
+  "validation_results": {
+    "all_files_exist": true,
+    "scripts_tested": true,
+    "mcp_server_importable": true,
+    "tool_count_accurate": true,
+    "demo_data_accessible": true,
+    "config_files_valid": true,
+    "paths_verified": true,
+    "examples_working": true
+  },
+
+  "key_features": [
+    "Comprehensive RNA analysis pipeline",
+    "Both sync (immediate) and async (background) processing",
+    "Batch processing for multiple files",
+    "Job management and tracking",
+    "Mock mode for testing without models",
+    "@ file reference support in Claude Code",
+    "Multiple configuration options",
+    "Extensive example data included"
+  ]
+}

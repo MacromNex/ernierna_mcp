@@ -1,0 +1,38 @@
+{
+  "_description": "Configuration for RNA secondary structure prediction using ERNIE-RNA",
+  "_source": "Extracted from examples/use_case_2_secondary_structure.py",
+
+  "model": {
+    "dataset_name": "bpRNA-1m",
+    "available_datasets": [
+      "bpRNA-1m",
+      "RNAStralign",
+      "RIVAS",
+      "RNA3DB",
+      "bpRNA-new",
+      "bpRNA-1m_RNAstralign"
+    ]
+  },
+
+  "processing": {
+    "device": "cpu",
+    "use_mock_mode": false,
+    "repo_script": "predict_ss_rna.py"
+  },
+
+  "output": {
+    "format": "ct",
+    "include_fine_tuned": true,
+    "include_zero_shot": true,
+    "create_visualizations": false
+  },
+
+  "dataset_descriptions": {
+    "bpRNA-1m": "General RNA structure prediction",
+    "RNAStralign": "General RNA structure prediction",
+    "RIVAS": "Reproduction of RIVAS results",
+    "RNA3DB": "Reproduction of RNA3DB-2D results",
+    "bpRNA-new": "Novel RNA structure prediction",
+    "bpRNA-1m_RNAstralign": "Combined training dataset"
+  }
+}

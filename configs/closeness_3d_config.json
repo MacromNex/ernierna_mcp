@@ -1,0 +1,36 @@
+{
+  "_description": "Configuration for RNA 3D closeness prediction using ERNIE-RNA",
+  "_source": "Extracted from examples/use_case_3_3d_closeness.py",
+
+  "model": {
+    "repo_script": "predict_3d_clossness.py"
+  },
+
+  "processing": {
+    "device": "cpu",
+    "use_mock_mode": false,
+    "visualize": false
+  },
+
+  "output": {
+    "format": "npy",
+    "create_visualizations": false,
+    "include_statistics": true,
+    "matrix_preview_size": 10
+  },
+
+  "mock_settings": {
+    "distance_decay_factor": 0.1,
+    "noise_level": 0.1,
+    "num_long_range_interactions": 5,
+    "interaction_strength_range": [0.3, 0.8],
+    "random_seed": 42
+  },
+
+  "visualization": {
+    "format": "text",
+    "include_matrix_preview": true,
+    "include_statistics": true,
+    "preview_matrix_size": 10
+  }
+}

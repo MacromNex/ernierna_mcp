@@ -1,0 +1,40 @@
+{
+  "_description": "Configuration for MRL (Mean Ribosome Loading) prediction using ERNIE-RNA",
+  "_source": "Extracted from examples/use_case_4_mrl_prediction.py",
+
+  "model": {
+    "bert_checkpoint": "./checkpoint/ERNIE-RNA_checkpoint/ERNIE-RNA_pretrain.pt",
+    "mrl_model_checkpoint": "./checkpoint/ERNIE-RNA_UTR_MRL_checkpoint/ERNIE-RNA-UTR_ML_CNN_checkpoint.pt",
+    "scaler_path": "./checkpoint/ERNIE-RNA_UTR_MRL_checkpoint/scaler.save",
+    "repo_script": "predict_MRL.py"
+  },
+
+  "processing": {
+    "device": "cpu",
+    "use_mock_mode": false,
+    "sequence_type": "5_prime_utr"
+  },
+
+  "output": {
+    "format": "csv",
+    "include_detailed_text": true,
+    "include_confidence_scores": true,
+    "include_sequence_info": true
+  },
+
+  "mock_settings": {
+    "score_range": [0.0, 1.0],
+    "base_score_factor": 0.5,
+    "length_influence": 0.002,
+    "gc_content_influence": 0.2,
+    "random_noise_std": 0.1,
+    "confidence_range": [0.7, 0.95],
+    "random_seed": 42
+  },
+
+  "analysis": {
+    "include_statistics": true,
+    "show_top_predictions": 3,
+    "include_sequence_composition": true
+  }
+}
