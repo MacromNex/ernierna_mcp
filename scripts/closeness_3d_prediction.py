@@ -339,6 +339,10 @@ def run_closeness_3d_prediction(
                 }
                 if not map_files:
                     raise RuntimeError("Real 3D closeness prediction produced no maps")
+                result_files["closeness_maps"] = move_requested_map(
+                    result_files["closeness_maps"],
+                    Path(requested_output) if requested_output else None,
+                )
             else:
                 raise RuntimeError("Real 3D closeness prediction returned failure")
 
@@ -416,8 +420,7 @@ def main():
     # Load config if provided
     config = None
     if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
+        config = load_config(args.config)
 
     # Override with command line arguments
     overrides = {}

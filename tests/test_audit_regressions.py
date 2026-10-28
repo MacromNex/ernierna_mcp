@@ -124,6 +124,21 @@ def test_nested_config_cannot_reenable_mock_for_real_request():
     assert merged["use_mock_mode"] is False
 
 
+def test_cli_nested_config_is_flattened(tmp_path):
+    """BUG-ERNIERNA-007: CLI config loading uses the same flattened schema."""
+    config = tmp_path / "nested.json"
+    config.write_text(json.dumps({
+        "model": {"embedding_dim": 64},
+        "processing": {"use_mock_mode": True, "device": "cpu"},
+    }))
+    from lib.config import load_config
+
+    loaded = load_config(config)
+    assert loaded["embedding_dim"] == 64
+    assert loaded["use_mock_mode"] is True
+    assert loaded["device"] == "cpu"
+
+
 def test_job_id_must_not_escape_jobs_root(tmp_path):
     """BUG-ERNIERNA-006: job identifiers are not path fragments."""
     from src.jobs.manager import JobManager
@@ -249,6 +264,20 @@ def test_secondary_structure_mock_produces_unique_artifacts(tmp_path):
     assert all(Path(path).is_file() for path in all_paths)
 
 
+def test_secondary_structure_duplicate_headers_do_not_collide(tmp_path):
+    """BUG-ERNIERNA-008: duplicate headers are rejected, not overwritten."""
+    script = _script("secondary_structure_prediction")
+    fixture = tmp_path / "duplicate.fasta"
+    fixture.write_text(">dup\nACGU\n>dup\nGGCC\n")
+    with pytest.raises(ValueError):
+        script.run_secondary_structure_prediction(
+            input_file=fixture,
+            output_dir=tmp_path / "ss",
+            config={"use_mock_mode": True},
+        )
+    assert not list((tmp_path / "ss").glob("*.ct"))
+
+
 def test_mrl_real_output_is_parsed_and_not_overwritten(tmp_path, monkeypatch):
     """BUG-ERNIERNA-005: successful subprocess output is authoritative."""
     mrl = _script("mrl_prediction")
@@ -280,7 +309,10 @@ def test_mrl_real_output_is_parsed_and_not_overwritten(tmp_path, monkeypatch):
     )
     assert result["result"]["method"] == "real"
     assert (tmp_path / "out" / "prediction.txt").read_text().strip() == "ACGUACGU\t1.234567"
-    assert not (tmp_path / "out" / "mrl_predictions.csv").exists()
+    assert result["result"]["predictions"][0]["mrl_score"] == 1.234567
+    assert "Confidence:" not in (tmp_path / "out" / "mrl_detailed_results.txt").read_text()
+    rows = list(csv.DictReader(open(tmp_path / "out" / "mrl_predictions.csv")))
+    assert float(rows[0]["mrl_score"]) == 1.234567
 
 
 def test_batch_failure_is_not_success(tmp_path):
@@ -319,6 +351,36 @@ def test_cancelled_status_cannot_be_overwritten(tmp_path):
     assert manager.get_job_status(job_id)["status"] == "cancelled"
 
 
+def test_cancel_running_batch_stops_following_items(tmp_path, monkeypatch):
+    """BUG-ERNIERNA-004: a running batch does not start later inputs after cancel."""
+    from src.jobs.manager import JobManager
+
+    script = tmp_path / "slow.py"
+    script.write_text(
+        "import argparse, pathlib, time\n"
+        "p=argparse.ArgumentParser(); p.add_argument('--input'); p.add_argument('--output')\n"
+        "a=p.parse_args(); time.sleep(1)\n"
+        "pathlib.Path(a.output).write_text('x')\n"
+    )
+    manager = JobManager(tmp_path / "jobs")
+    monkeypatch.setenv("ERNIERNA_JOB_PYTHON", sys.executable)
+    submitted = manager.submit_job(
+        script_path=str(script),
+        args={"output": str(tmp_path / "outputs")},
+        batch_inputs=[str(tmp_path / "one.txt"), str(tmp_path / "two.txt")],
+    )
+    job_id = submitted["job_id"]
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        if manager.get_job_status(job_id)["status"] == "running":
+            break
+        time.sleep(0.02)
+    assert manager.cancel_job(job_id)["status"] == "success"
+    time.sleep(1.6)
+    assert manager.get_job_status(job_id)["status"] == "cancelled"
+    assert not (tmp_path / "outputs").exists()
+
+
 def test_async_commands_use_script_cli_names(tmp_path):
     """BUG-ERNIERNA-002: generated child commands match argparse definitions."""
     from src.jobs.manager import JobManager
@@ -350,3 +412,17 @@ def test_setup_scripts_have_fail_fast_and_real_assertions():
     quick_setup = (REPO_ROOT / "quick_setup.sh").read_text()
     assert "loguru" in quick_setup
     assert "numpy" in quick_setup
+
+
+def test_test_scripts_propagates_missing_interpreter(tmp_path):
+    """BUG-ERNIERNA-011: bundled test script must fail, never print success."""
+    env = {**os.environ, "PYTHON": str(tmp_path / "missing-python")}
+    proc = __import__("subprocess").run(
+        ["bash", str(REPO_ROOT / "test_scripts.sh")],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(REPO_ROOT),
+    )
+    assert proc.returncode != 0
+    assert "All tests completed" not in proc.stdout

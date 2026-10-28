@@ -300,8 +300,7 @@ def main():
     # Load config if provided
     config = None
     if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
+        config = load_config(args.config)
 
     # Override with command line arguments
     overrides = {}

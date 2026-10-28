@@ -137,7 +137,9 @@ def save_mrl_predictions_text(predictions: List[Dict[str, Any]], sequences: List
             f.write(f"Sequence {i}: {seq_name}\n")
             f.write(f"Length: {pred['sequence_length']} nucleotides\n")
             f.write(f"MRL Score: {pred['mrl_score']:.6f}\n")
-            f.write(f"Confidence: {pred['confidence']:.3f}\n")
+            confidence = pred.get("confidence")
+            if confidence is not None:
+                f.write(f"Confidence: {confidence:.3f}\n")
             f.write(f"Sequence: {sequence[:100]}{'...' if len(sequence) > 100 else ''}\n")
             f.write("-" * 50 + "\n\n")
 
@@ -363,6 +365,10 @@ def run_mrl_prediction(
 
             if success:
                 predictions = parse_real_predictions(output_dir, sequences)
+                csv_file = Path(requested_output) if requested_output else output_dir / "mrl_predictions.csv"
+                text_file = output_dir / "mrl_detailed_results.txt"
+                save_mrl_predictions_csv(predictions, csv_file)
+                save_mrl_predictions_text(predictions, sequences, text_file)
             else:
                 raise RuntimeError("Real MRL prediction returned failure")
 
@@ -455,8 +461,7 @@ def main():
     # Load config if provided
     config = None
     if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
+        config = load_config(args.config)
 
     # Override with command line arguments
     overrides = {}
