@@ -97,12 +97,12 @@ def create_mock_predictions(sequences: List[Tuple[str, str]], output_dir: Path) 
         clean_name = seq_name.replace(' ', '_').replace('/', '_')
 
         # Create fine-tuned prediction
-        ft_path = output_dir / f"{clean_name}_ft.ct"
+        ft_path = output_dir / f"{clean_name}_finetune_prediction.ct"
         save_ct_file(sequence, seq_name, ft_path, "Fine-tuned")
         output_files["fine_tuned"].append(str(ft_path))
 
         # Create zero-shot prediction
-        zs_path = output_dir / f"{clean_name}_zeroshot.ct"
+        zs_path = output_dir / f"{clean_name}_zeroshot_prediction.ct"
         save_ct_file(sequence, seq_name, zs_path, "Zero-shot")
         output_files["zero_shot"].append(str(zs_path))
 
@@ -123,8 +123,8 @@ def run_real_prediction(input_file: Path, output_dir: Path, dataset_name: str, d
     """Run the real ERNIE-RNA secondary structure prediction."""
     script_path = get_repo_script_path()
 
-    # Map device parameter
-    device_arg = "0" if device.startswith("cuda") else "cpu"
+    # Map the wrapper device string to the upstream --device contract.
+    device_arg = "0" if device.startswith("cuda") else "-1"
 
     cmd = [
         'python', str(script_path),
@@ -137,7 +137,13 @@ def run_real_prediction(input_file: Path, output_dir: Path, dataset_name: str, d
     print(f"Running command: {' '.join(cmd)}")
 
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=str(script_path.parent),
+        )
         print("Secondary structure prediction completed successfully!")
         print("\nOutput:")
         print(result.stdout)
@@ -232,8 +238,8 @@ def run_secondary_structure_prediction(
 
             if success:
                 # Scan output directory for generated files
-                ft_files = list(output_dir.glob("*_ft.ct"))
-                zs_files = list(output_dir.glob("*_zeroshot.ct"))
+                ft_files = list(output_dir.glob("*_finetune_prediction.ct"))
+                zs_files = list(output_dir.glob("*_zeroshot_prediction.ct"))
 
                 result_files = {
                     "fine_tuned": [str(f) for f in ft_files],

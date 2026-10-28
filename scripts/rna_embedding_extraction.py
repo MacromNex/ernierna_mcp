@@ -18,6 +18,7 @@ Example:
 # ==============================================================================
 import argparse
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List, Tuple
@@ -151,27 +152,45 @@ def select_embeddings(result: Dict[str, Any], embedding_type: str) -> Dict[str, 
     }
     return selected
 
-def get_repo_model(checkpoint_path: str, device: str):
-    """Lazy load repo model to minimize startup time."""
-    import torch
-    repo_path = Path(__file__).parent.parent / "repo" / "ERNIE-RNA"
+def get_repo_script_path() -> Path:
+    """Get the pinned upstream embedding script."""
+    repo_path = Path(__file__).parent.parent / "repo" / "ERNIE-RNA" / "extract_embedding.py"
+    if not repo_path.is_file():
+        raise FileNotFoundError(f"Repo script not found: {repo_path}")
+    return repo_path
 
-    if not repo_path.exists():
-        raise ImportError(f"Repo path not found: {repo_path}")
 
-    # Add repo to path
-    sys.path.insert(0, str(repo_path))
+def run_real_prediction(
+    input_file: Path,
+    output_dir: Path,
+    config: Dict[str, Any],
+) -> bool:
+    """Run the upstream embedding CLI with its documented arguments."""
+    checkpoint_path = Path(config["checkpoint_path"]).expanduser().resolve()
+    model_path = checkpoint_path / config["model_filename"]
+    if not model_path.is_file():
+        raise FileNotFoundError(f"Real embedding model not found: {model_path}")
 
-    try:
-        from src.utils import load_pretrained_ernierna
-
-        model_path = os.path.join(checkpoint_path, DEFAULT_CONFIG["model_filename"])
-        arg_overrides = {'device': device}
-        model = load_pretrained_ernierna(model_path, arg_overrides)
-        model.eval()
-        return model
-    except Exception as e:
-        raise ImportError(f"Failed to load ERNIE-RNA model: {e}")
+    device = config.get("device", "cpu")
+    cmd = [
+        sys.executable,
+        str(get_repo_script_path()),
+        "--seqs_path", str(input_file),
+        "--save_path", str(output_dir) + os.sep,
+        "--ernie_rna_pretrained_checkpoint", str(model_path.resolve()),
+        "--device", "0" if str(device).startswith("cuda") else "-1",
+    ]
+    print(f"Running command: {' '.join(cmd)}")
+    result = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=str(get_repo_script_path().parent),
+    )
+    if result.stdout:
+        print(result.stdout)
+    return True
 
 # ==============================================================================
 # Core Function (main logic extracted from use case)
@@ -251,37 +270,25 @@ def run_rna_embedding_extraction(
 
     else:
         # Real model processing
-        import torch
         print("Loading ERNIE-RNA model...")
         try:
-            model = get_repo_model(checkpoint_path, config['device'])
-
-            # Convert sequences to indices
-            rna_index, rna_len_lst = seq_to_index(sequences)
-
-            # Prepare input tensor
-            rna_input = torch.tensor(rna_index, dtype=torch.long)
-            if config['device'].startswith('cuda'):
-                rna_input = rna_input.cuda()
-
-            # Extract features
-            print("Extracting features...")
-            with torch.no_grad():
-                features = model(rna_input, features_only=True, return_all_hiddens=True)
-
-                # Get different types of embeddings
-                cls_embeddings = features['encoder_out'][0][0, :, :]  # CLS token embeddings
-                token_embeddings = features['encoder_out'][0][1:, :, :]  # Token-level embeddings
-                attention_maps = features.get('encoder_attention', None)  # Attention maps
-
+            real_output_dir = (
+                Path(output_file).parent
+                if output_file
+                else Path(f"results/embeddings_{input_file.stem}")
+            )
+            real_output_dir.mkdir(parents=True, exist_ok=True)
+            run_real_prediction(input_file, real_output_dir, config)
+            cls_embeddings = np.load(real_output_dir / "cls_embedding.npy")
+            token_embeddings = np.load(real_output_dir / "all_embedding.npy")
+            attention_maps = np.load(real_output_dir / "attnmap.npy")
             result = {
-                'cls_embeddings': cls_embeddings.cpu().numpy(),
-                'token_embeddings': token_embeddings.cpu().numpy(),
-                'attention_maps': attention_maps.cpu().numpy() if attention_maps is not None else None,
-                'sequence_lengths': rna_len_lst,
+                'cls_embeddings': cls_embeddings,
+                'token_embeddings': token_embeddings,
+                'attention_maps': attention_maps,
+                'sequence_lengths': [len(seq) for seq in sequences],
                 'sequences': sequences
             }
-
             print("Real feature extraction completed successfully!")
 
         except Exception as e:

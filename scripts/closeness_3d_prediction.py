@@ -18,6 +18,7 @@ Example:
 # ==============================================================================
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -186,7 +187,7 @@ def move_requested_map(paths: List[str], requested_output: Optional[Path]) -> Li
         return paths
     target = Path(requested_output)
     target.parent.mkdir(parents=True, exist_ok=True)
-    Path(paths[0]).replace(target)
+    shutil.move(str(paths[0]), str(target))
     paths[0] = str(target)
     return paths
 
@@ -206,26 +207,29 @@ def run_real_prediction(input_file: Path, output_dir: Path, device: str, visuali
     # Map device parameter
     device_arg = device if device.startswith('cpu') else device.replace(':', ':')
 
-    # Create temporary FASTA file from input
-    with tempfile.NamedTemporaryFile(mode='w', suffix='.fasta', delete=False) as temp_fasta:
-        sequences = load_sequences(input_file)
-        create_fasta_file(sequences, Path(temp_fasta.name))
-        fasta_path = temp_fasta.name
+    cmd = [
+        sys.executable, str(script_path),
+        '--input_rna_file', str(Path(input_file).resolve()),
+        '--device', device_arg,
+        '--output_dir', str(output_dir)
+    ]
+
+    if visualize:
+        cmd.extend([
+            '--visualize',
+            '--plot_dir', str(Path(output_dir) / "closeness_plots"),
+        ])
+
+    print(f"Running command: {' '.join(cmd)}")
 
     try:
-        cmd = [
-            'python', str(script_path),
-            '--input_rna_file', fasta_path,
-            '--device', device_arg,
-            '--output_dir', str(output_dir)
-        ]
-
-        if visualize:
-            cmd.append('--visualize')
-
-        print(f"Running command: {' '.join(cmd)}")
-
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=str(script_path.parent),
+        )
         print("3D closeness prediction completed successfully!")
 
         if result.stdout:
@@ -239,13 +243,6 @@ def run_real_prediction(input_file: Path, output_dir: Path, device: str, visuali
         print(f"stdout: {e.stdout}")
         print(f"stderr: {e.stderr}")
         return False
-
-    finally:
-        # Clean up temporary file
-        try:
-            os.unlink(fasta_path)
-        except OSError:
-            pass
 
 # ==============================================================================
 # Core Function (main logic extracted from use case)
@@ -330,8 +327,8 @@ def run_closeness_3d_prediction(
 
             if success:
                 # Scan output directory for generated files
-                map_files = list(output_dir.glob("*_3d_closeness.npy"))
-                viz_files = list(output_dir.glob("*_viz.txt"))
+                map_files = list(output_dir.glob("*_closeness_pred.npy"))
+                viz_files = list(output_dir.glob("*_closeness_pred.png"))
 
                 result_files = {
                     "closeness_maps": [str(f) for f in map_files],

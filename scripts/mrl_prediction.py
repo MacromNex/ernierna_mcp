@@ -193,23 +193,29 @@ def run_real_prediction(input_file: Path, output_dir: Path, config: Dict[str, An
     """Run the real ERNIE-RNA MRL prediction."""
     script_path = get_repo_script_path()
 
-    # Map device parameter
-    device_arg = "0" if config['device'].startswith("cuda") else "cpu"
+    # Map device to the upstream integer-only option.
+    device_arg = "0" if str(config["device"]).startswith("cuda") else "-1"
 
     cmd = [
         'python', str(script_path),
-        '--input_fasta', str(input_file),
+        '--data_roots', str(input_file),
         '--output_dir', str(output_dir),
-        '--bert_path', config['bert_checkpoint'],
-        '--model_path', config['mrl_model_checkpoint'],
-        '--scaler_path', config['scaler_path'],
+        '--bert_path', str(Path(config['bert_checkpoint']).expanduser().resolve()),
+        '--model_root', str(Path(config['mrl_model_checkpoint']).expanduser().resolve()),
+        '--scaler_root', str(Path(config['scaler_path']).expanduser().resolve()),
         '--device', device_arg
     ]
 
     print(f"Running command: {' '.join(cmd)}")
 
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=str(script_path.parent),
+        )
         print("MRL prediction completed successfully!")
 
         if result.stdout:
