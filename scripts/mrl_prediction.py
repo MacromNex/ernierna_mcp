@@ -18,12 +18,10 @@ Example:
 # ==============================================================================
 import argparse
 import csv
-import os
 import subprocess
 import sys
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List, Tuple
-import json
 try:
     from lib.config import load_config
     from lib.parsers import read_fasta as strict_read_fasta, _validate_record

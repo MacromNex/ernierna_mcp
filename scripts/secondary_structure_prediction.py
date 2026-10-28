@@ -17,18 +17,16 @@ Example:
 # Minimal Imports (only essential packages)
 # ==============================================================================
 import argparse
-import os
 import subprocess
 import sys
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List, Tuple
-import json
 try:
     from lib.config import load_config
-    from lib.parsers import read_fasta as strict_read_fasta, _validate_record
+    from lib.parsers import read_fasta as strict_read_fasta
 except ImportError:
     from scripts.lib.config import load_config
-    from scripts.lib.parsers import read_fasta as strict_read_fasta, _validate_record
+    from scripts.lib.parsers import read_fasta as strict_read_fasta
 
 # ==============================================================================
 # Configuration (extracted from use case)

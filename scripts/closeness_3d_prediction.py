@@ -17,14 +17,11 @@ Example:
 # Minimal Imports (only essential packages)
 # ==============================================================================
 import argparse
-import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List
-import json
 try:
     from lib.config import load_config
     from lib.parsers import _validate_record
@@ -186,6 +183,8 @@ def move_requested_map(paths: List[str], requested_output: Optional[Path]) -> Li
     if not requested_output or not paths:
         return paths
     target = Path(requested_output)
+    if target.exists():
+        raise FileExistsError(f"Requested output already exists: {target}")
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(paths[0]), str(target))
     paths[0] = str(target)

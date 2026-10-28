@@ -252,6 +252,29 @@ def test_3d_real_branch_honors_requested_output(tmp_path, monkeypatch):
     assert str(target) in result["result"]["prediction_files"]["closeness_maps"]
 
 
+def test_3d_requested_output_is_not_overwritten(tmp_path, monkeypatch):
+    """BUG-ERNIERNA-009: an existing requested artifact is never replaced."""
+    script = _script("closeness_3d_prediction")
+    input_file = tmp_path / "seq.txt"
+    input_file.write_text("ACGU\n")
+    target = tmp_path / "existing.npy"
+    target.write_bytes(b"keep")
+
+    def fake_real(input_path, output_dir, device, visualize=False):
+        Path(output_dir).mkdir(parents=True, exist_ok=True)
+        np.save(Path(output_dir) / "upstream_result_closeness_pred.npy", np.eye(4))
+        return True
+
+    monkeypatch.setattr(script, "run_real_prediction", fake_real)
+    with pytest.raises(RuntimeError, match="already exists"):
+        script.run_closeness_3d_prediction(
+            input_file=input_file,
+            output_file=target,
+            config={"use_mock_mode": False},
+        )
+    assert target.read_bytes() == b"keep"
+
+
 def test_mrl_requested_output_is_created(tmp_path):
     """BUG-ERNIERNA-009: MRL writes the exact requested CSV path."""
     server = _server()
