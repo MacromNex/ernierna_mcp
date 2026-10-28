@@ -10,6 +10,8 @@ import sys
 import json
 import tempfile
 import os
+import inspect
+import contextlib
 
 # Setup paths
 SCRIPT_DIR = Path(__file__).parent.resolve()
@@ -23,9 +25,63 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 
 from src.jobs.manager import job_manager
 from loguru import logger
+from lib.config import load_config
 
 # Create MCP server
 mcp = FastMCP("ERNIE-RNA")
+
+
+def _load_config(config_file=None):
+    """Load an explicit config or return an empty config when none is supplied."""
+    return load_config(config_file)
+
+
+def _merge_script_config(config=None, **overrides):
+    """Return script config with explicit non-None call options taking precedence."""
+    merged = {**(config or {})}
+    merged.update({key: value for key, value in overrides.items() if value is not None})
+    return merged
+
+
+def _call_sync_tool(fn, *, input_file, output_file=None, output_dir=None,
+                    config_file=None, mock_mode=None, **kwargs):
+    """Invoke a script function with its real API, not the MCP-facing names."""
+    config = _load_config(config_file)
+    call_kwargs = {}
+    parameters = inspect.signature(fn).parameters
+
+    if "input_file" in parameters:
+        call_kwargs["input_file"] = input_file
+    elif "input" in parameters:
+        call_kwargs["input"] = input_file
+
+    if output_file is not None and "output_file" in parameters:
+        call_kwargs["output_file"] = output_file
+    if output_dir is not None and "output_dir" in parameters:
+        call_kwargs["output_dir"] = output_dir
+    if output_file is not None and output_dir is None and "output_dir" in parameters:
+        call_kwargs["output_dir"] = str(Path(output_file).parent)
+
+    if "config" in parameters:
+        call_kwargs["config"] = config
+    if mock_mode is not None:
+        config = _merge_script_config(config, use_mock_mode=mock_mode)
+        if "config" in parameters:
+            call_kwargs["config"] = config
+        if "use_mock_mode" in parameters:
+            call_kwargs["use_mock_mode"] = mock_mode
+
+    accepts_kwargs = any(
+        parameter.kind == inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+    if output_file is not None and accepts_kwargs:
+        call_kwargs["output_file"] = output_file
+    for key, value in kwargs.items():
+        if value is not None and (key in parameters or accepts_kwargs):
+            call_kwargs[key] = value
+    with contextlib.redirect_stdout(sys.stderr):
+        return fn(**call_kwargs)
 
 # ==============================================================================
 # Job Management Tools (for async operations)
@@ -143,20 +199,17 @@ def extract_rna_embeddings(
     from rna_embedding_extraction import run_rna_embedding_extraction
 
     try:
-        # Set default config
-        if not config_file:
-            config_file = str(CONFIGS_DIR / "rna_embedding_config.json")
-
-        # Set default output
+        config_file = config_file or str(CONFIGS_DIR / "rna_embedding_config.json")
         if not output_file:
             output_file = str(Path(input_file).with_suffix('.npz'))
 
-        result = run_rna_embedding_extraction(
+        result = _call_sync_tool(
+            run_rna_embedding_extraction,
             input_file=input_file,
             output_file=output_file,
             config_file=config_file,
             embedding_type=embedding_type,
-            mock_mode=mock_mode
+            mock_mode=mock_mode,
         )
 
         return {"status": "success", **result}
@@ -198,20 +251,18 @@ def predict_mrl(
     from mrl_prediction import run_mrl_prediction
 
     try:
-        # Set default config
-        if not config_file:
-            config_file = str(CONFIGS_DIR / "mrl_prediction_config.json")
-
-        # Set default output
+        config_file = config_file or str(CONFIGS_DIR / "mrl_prediction_config.json")
+        # Set default output. The script takes its output directory.
         if not output_file:
             base_name = Path(input_file).stem
             output_file = str(Path(input_file).parent / f"{base_name}_mrl.csv")
 
-        result = run_mrl_prediction(
+        result = _call_sync_tool(
+            run_mrl_prediction,
             input_file=input_file,
             output_file=output_file,
             config_file=config_file,
-            mock_mode=mock_mode
+            mock_mode=mock_mode,
         )
 
         return {"status": "success", **result}
@@ -255,21 +306,18 @@ def predict_3d_closeness(
     from closeness_3d_prediction import run_closeness_3d_prediction
 
     try:
-        # Set default config
-        if not config_file:
-            config_file = str(CONFIGS_DIR / "closeness_3d_config.json")
-
-        # Set default output
+        config_file = config_file or str(CONFIGS_DIR / "closeness_3d_config.json")
         if not output_file:
             base_name = Path(input_file).stem
             output_file = str(Path(input_file).parent / f"{base_name}_3d_closeness.npy")
 
-        result = run_closeness_3d_prediction(
+        result = _call_sync_tool(
+            run_closeness_3d_prediction,
             input_file=input_file,
             output_file=output_file,
             config_file=config_file,
-            visualization=visualization,
-            mock_mode=mock_mode
+            visualize=visualization,
+            mock_mode=mock_mode,
         )
 
         return {"status": "success", **result}
@@ -313,20 +361,17 @@ def predict_secondary_structure(
     from secondary_structure_prediction import run_secondary_structure_prediction
 
     try:
-        # Set default config
-        if not config_file:
-            config_file = str(CONFIGS_DIR / "secondary_structure_config.json")
-
-        # Set default output directory
+        config_file = config_file or str(CONFIGS_DIR / "secondary_structure_config.json")
         if not output_dir:
             output_dir = str(Path(input_file).parent)
 
-        result = run_secondary_structure_prediction(
+        result = _call_sync_tool(
+            run_secondary_structure_prediction,
             input_file=input_file,
             output_dir=output_dir,
             config_file=config_file,
-            dataset=dataset,
-            mock_mode=mock_mode
+            dataset_name=dataset,
+            mock_mode=mock_mode,
         )
 
         return {"status": "success", **result}
@@ -375,14 +420,13 @@ def submit_secondary_structure_prediction(
 
     args = {
         "input": input_file,
-        "output_dir": output_dir,
-        "dataset": dataset
+        "output": output_dir,
+        "dataset": dataset,
     }
 
     if config_file:
         args["config"] = config_file
-    if mock_mode:
-        args["mock_mode"] = True
+    args["mock_mode"] = mock_mode
 
     job_name = job_name or f"ss_prediction_{Path(input_file).stem}"
 
@@ -422,16 +466,16 @@ def submit_batch_rna_embeddings(
         Dictionary with job_id for tracking the batch job
     """
     script_path = str(SCRIPTS_DIR / "rna_embedding_extraction.py")
+    if not input_files:
+        return {"status": "error", "error": "input_files must not be empty"}
 
-    args = {
-        "embedding_type": embedding_type,
-        "output_dir": output_dir
-    }
+    args = {"embedding_type": embedding_type}
+    if output_dir:
+        args["output_dir"] = output_dir
 
     if config_file:
         args["config"] = config_file
-    if mock_mode:
-        args["mock_mode"] = True
+    args["mock_mode"] = mock_mode
 
     job_name = job_name or f"batch_embeddings_{len(input_files)}_files"
 
@@ -466,13 +510,16 @@ def submit_batch_mrl_prediction(
         Dictionary with job_id for tracking the batch job
     """
     script_path = str(SCRIPTS_DIR / "mrl_prediction.py")
+    if not input_files:
+        return {"status": "error", "error": "input_files must not be empty"}
 
-    args = {"output_dir": output_dir}
+    args = {}
+    if output_dir:
+        args["output_dir"] = output_dir
 
     if config_file:
         args["config"] = config_file
-    if mock_mode:
-        args["mock_mode"] = True
+    args["mock_mode"] = mock_mode
 
     job_name = job_name or f"batch_mrl_{len(input_files)}_files"
 
@@ -509,15 +556,18 @@ def submit_batch_3d_closeness(
         Dictionary with job_id for tracking the batch job
     """
     script_path = str(SCRIPTS_DIR / "closeness_3d_prediction.py")
+    if not input_files:
+        return {"status": "error", "error": "input_files must not be empty"}
 
-    args = {"output_dir": output_dir}
+    args = {}
+    if output_dir:
+        args["output_dir"] = output_dir
 
     if config_file:
         args["config"] = config_file
     if visualization:
-        args["visualization"] = True
-    if mock_mode:
-        args["mock_mode"] = True
+        args["visualize"] = True
+    args["mock_mode"] = mock_mode
 
     job_name = job_name or f"batch_3d_closeness_{len(input_files)}_files"
 
@@ -554,16 +604,18 @@ def submit_batch_secondary_structure(
         Dictionary with job_id for tracking the batch job
     """
     script_path = str(SCRIPTS_DIR / "secondary_structure_prediction.py")
+    if not input_files:
+        return {"status": "error", "error": "input_files must not be empty"}
 
     args = {
-        "output_dir": output_dir,
-        "dataset": dataset
+        "dataset": dataset,
     }
+    if output_dir:
+        args["output"] = output_dir
 
     if config_file:
         args["config"] = config_file
-    if mock_mode:
-        args["mock_mode"] = True
+    args["mock_mode"] = mock_mode
 
     job_name = job_name or f"batch_ss_prediction_{len(input_files)}_files"
 
