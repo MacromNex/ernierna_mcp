@@ -176,6 +176,28 @@ def test_script_parsers_reject_invalid_rna_and_duplicate_names(tmp_path):
     duplicate.write_text(">dup\nACGU\n>dup\nGGCC\n")
     with pytest.raises(ValueError):
         read_fasta(duplicate)
+    from closeness_3d_prediction import load_sequences
+
+    with pytest.raises(ValueError):
+        load_sequences(invalid)
+
+
+def test_batch_embedding_output_is_an_npz_file(tmp_path):
+    """BUG-ERNIERNA-002: embedding output is a file path, not a directory."""
+    from src.jobs.manager import JobManager
+
+    manager = JobManager(tmp_path / "jobs")
+    target = tmp_path / "outputs" / "result_000_input.npz"
+    cmd = manager._build_command(
+        str(REPO_ROOT / "scripts" / "rna_embedding_extraction.py"),
+        {"output": str(target), "mock_mode": True},
+        target,
+        input_file=str(tmp_path / "input.txt"),
+    )
+    index = cmd.index("--output")
+    assert cmd[index + 1].endswith(".npz")
+    assert "--embedding-type" not in cmd
+    assert "--embedding_type" not in cmd
 
 
 def test_embedding_type_is_validated_and_selected(tmp_path):

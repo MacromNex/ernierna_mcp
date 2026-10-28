@@ -172,6 +172,7 @@ class JobManager:
                 "mrl_prediction.py",
                 "secondary_structure_prediction.py",
                 "closeness_3d_prediction.py",
+                "rna_embedding_extraction.py",
             }:
                 item_args["output"] = str(output_file)
             cmd = self._build_command(script_path, item_args, output_file, input_file=input_file)
@@ -428,6 +429,8 @@ class JobManager:
 
         for key, value in args.items():
             if key == "output_dir" or value is None:
+                continue
+            if key == "embedding_type":
                 continue
             if key == "mock_mode":
                 cmd.append("--mock-mode" if value else "--real-mode")

@@ -58,17 +58,21 @@ def load_sequences(file_path: Path) -> List[str]:
         # Check if it's FASTA format
         if content.startswith('>'):
             current_seq = ""
+            record_name = None
             for line in content.split('\n'):
                 line = line.strip()
                 if line.startswith('>'):
                     if current_seq:
+                        _validate_record(record_name or f"sequence_{len(sequences) + 1}", current_seq.upper())
                         sequences.append(current_seq.upper())
+                    record_name = line[1:].strip()
                     current_seq = ""
                 elif line:
                     current_seq += line
 
             # Don't forget the last sequence
             if current_seq:
+                _validate_record(record_name or f"sequence_{len(sequences) + 1}", current_seq.upper())
                 sequences.append(current_seq.upper())
 
         else:
