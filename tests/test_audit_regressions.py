@@ -1,0 +1,330 @@
+"""Regression tests for the 2026-10-28 ernierna_mcp audit findings."""
+
+import argparse
+import csv
+import importlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+
+def _script(name):
+    return importlib.import_module(name)
+
+
+def _server():
+    os.environ.setdefault("ERNIERNA_JOBS_DIR", str(REPO_ROOT / "jobs-test"))
+    return importlib.import_module("src.server")
+
+
+def test_sync_wrapper_forwards_real_modes_and_requested_paths(tmp_path, monkeypatch):
+    """BUG-ERNIERNA-001/007/009: wrapper arguments must reach the scripts."""
+    server = _server()
+    calls = []
+
+    fake_embedding = importlib.import_module("rna_embedding_extraction")
+    def fake_embedding_run(
+        input_file=None,
+        output_file=None,
+        config=None,
+        use_mock_mode=None,
+        embedding_type=None,
+    ):
+        kwargs = {
+            "input_file": input_file,
+            "output_file": output_file,
+            "config": config,
+            "use_mock_mode": use_mock_mode,
+            "embedding_type": embedding_type,
+        }
+        calls.append(kwargs)
+        return {"output_file": output_file}
+
+    monkeypatch.setattr(fake_embedding, "run_rna_embedding_extraction", fake_embedding_run)
+    config = tmp_path / "embedding.json"
+    config.write_text("{}")
+    result = server._call_sync_tool(
+        fake_embedding.run_rna_embedding_extraction,
+        input_file=str(tmp_path / "input.txt"),
+        output_file=str(tmp_path / "embeddings.npz"),
+        config_file=str(config),
+        embedding_type="attention",
+        mock_mode=False,
+    )
+    assert result["output_file"] == str(tmp_path / "embeddings.npz")
+    assert calls[-1]["output_file"] == str(tmp_path / "embeddings.npz")
+    assert calls[-1]["config"]["use_mock_mode"] is False
+    assert calls[-1]["use_mock_mode"] is False
+    assert calls[-1]["embedding_type"] == "attention"
+
+    fake_mrl = importlib.import_module("mrl_prediction")
+    def fake_mrl_run(
+        input_file=None,
+        output_dir=None,
+        config=None,
+        use_mock_mode=None,
+    ):
+        kwargs = {
+            "input_file": input_file,
+            "output_dir": output_dir,
+            "config": config,
+            "use_mock_mode": use_mock_mode,
+        }
+        calls.append(kwargs)
+        return {"output_files": {}}
+
+    monkeypatch.setattr(fake_mrl, "run_mrl_prediction", fake_mrl_run)
+    server._call_sync_tool(
+        fake_mrl.run_mrl_prediction,
+        input_file=str(tmp_path / "input.fasta"),
+        output_file=str(tmp_path / "mrl.csv"),
+        config_file=str(config),
+        mock_mode=False,
+    )
+    assert calls[-1]["output_dir"] == str(tmp_path)
+    assert calls[-1]["config"]["use_mock_mode"] is False
+    assert calls[-1]["use_mock_mode"] is False
+
+
+def test_missing_config_is_an_error(tmp_path):
+    """BUG-ERNIERNA-007: an explicitly requested config must exist."""
+    server = _server()
+    with pytest.raises(FileNotFoundError):
+        server._load_config(tmp_path / "missing.json")
+
+
+def test_config_files_are_flattened_for_script_consumers():
+    """BUG-ERNIERNA-007: shipped nested configs must map to script keys."""
+    server = _server()
+    config = server._load_config(REPO_ROOT / "configs" / "rna_embedding_config.json")
+    assert config["checkpoint_path"].endswith("ERNIE-RNA_checkpoint/")
+    assert config["embedding_dim"] == 768
+    assert config["device"] == "cpu"
+    assert config["use_mock_mode"] is False
+
+
+def test_nested_config_cannot_reenable_mock_for_real_request():
+    """BUG-ERNIERNA-001: explicit mock_mode=False wins over config defaults."""
+    server = _server()
+    config = server._load_config(REPO_ROOT / "configs" / "mrl_prediction_config.json")
+    merged = server._merge_script_config(config, use_mock_mode=False)
+    assert merged["use_mock_mode"] is False
+
+
+def test_job_id_must_not_escape_jobs_root(tmp_path):
+    """BUG-ERNIERNA-006: job identifiers are not path fragments."""
+    from src.jobs.manager import JobManager
+
+    jobs_root = tmp_path / "jobs"
+    outside = tmp_path / "outside"
+    jobs_root.mkdir()
+    outside.mkdir()
+    (outside / "metadata.json").write_text(
+        json.dumps({"job_id": "outside", "job_name": "OUTSIDE", "status": "completed"})
+    )
+    manager = JobManager(jobs_root)
+    for job_id in ("../outside", "/etc", "a/b"):
+        assert manager.get_job_status(job_id)["status"] == "error"
+        assert manager.cancel_job(job_id)["status"] == "error"
+    assert json.loads((outside / "metadata.json").read_text())["status"] == "completed"
+
+
+def test_embedding_script_help_does_not_import_torch(tmp_path, monkeypatch):
+    """BUG-ERNIERNA-010: mock/help must work without torch installed."""
+    code = (
+        "import sys; "
+        "sys.modules['torch'] = None; "
+        f"sys.path.insert(0, {str(SCRIPTS_DIR)!r}); "
+        "import rna_embedding_extraction; "
+        "print('ok')"
+    )
+    import subprocess
+
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(SCRIPTS_DIR)},
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "ok" in proc.stdout
+
+
+def test_script_parsers_reject_invalid_rna_and_duplicate_names(tmp_path):
+    """BUG-ERNIERNA-008: parser checks characters and output collisions."""
+    from scripts.lib.parsers import read_fasta
+
+    invalid = tmp_path / "invalid.fasta"
+    invalid.write_text(">bad\nACGUZZZ###\n")
+    with pytest.raises(ValueError):
+        read_fasta(invalid)
+
+    duplicate = tmp_path / "duplicate.fasta"
+    duplicate.write_text(">dup\nACGU\n>dup\nGGCC\n")
+    with pytest.raises(ValueError):
+        read_fasta(duplicate)
+
+
+def test_embedding_type_is_validated_and_selected(tmp_path):
+    """BUG-ERNIERNA-001: embedding_type changes the persisted representation."""
+    embedding = _script("rna_embedding_extraction")
+    input_file = REPO_ROOT / "examples/data/test_seqs.txt"
+    output = tmp_path / "attention.npz"
+    embedding.run_rna_embedding_extraction(
+        input_file=input_file,
+        output_file=output,
+        config={"use_mock_mode": True, "embedding_type": "attention"},
+    )
+    keys = set(np.load(output).files)
+    assert "attention_maps" in keys
+    assert "cls_embeddings" not in keys
+    with pytest.raises(ValueError):
+        embedding.select_embeddings(
+            {"cls_embeddings": np.zeros(1), "sequence_lengths": [], "sequences": []},
+            "invalid",
+        )
+
+
+def test_real_mode_with_missing_models_never_falls_back_to_mock(tmp_path):
+    """BUG-ERNIERNA-001/005: explicit real mode fails closed."""
+    server = _server()
+    input_file = REPO_ROOT / "examples/data/MRL_data/seqs.fasta"
+    result = server.mcp._tool_manager._tools["predict_mrl"].fn(
+        input_file=str(input_file),
+        output_file=str(tmp_path / "mrl.csv"),
+        mock_mode=False,
+    )
+    assert result["status"] == "error"
+    assert "mock" not in result.get("error", "").lower()
+    assert not (tmp_path / "mrl.csv").exists()
+
+
+def test_secondary_structure_mock_produces_unique_artifacts(tmp_path):
+    """BUG-ERNIERNA-008: successful response paths must exist and be unique."""
+    script = _script("secondary_structure_prediction")
+    input_file = REPO_ROOT / "examples" / "data" / "ss_prediction" / "bpRNA-1m_testseqs.fasta"
+    result = script.run_secondary_structure_prediction(
+        input_file=input_file,
+        output_dir=tmp_path / "ss",
+        config={"use_mock_mode": True},
+    )
+    files = result["result"]["prediction_files"]
+    all_paths = files["fine_tuned"] + files["zero_shot"]
+    assert len(all_paths) == len(set(all_paths))
+    assert all(Path(path).is_file() for path in all_paths)
+
+
+def test_mrl_real_output_is_parsed_and_not_overwritten(tmp_path, monkeypatch):
+    """BUG-ERNIERNA-005: successful subprocess output is authoritative."""
+    mrl = _script("mrl_prediction")
+    input_file = tmp_path / "utr.fasta"
+    input_file.write_text(">seq_a\nACGUACGU\n")
+    model_files = []
+    for name in ("bert.pt", "model.pt", "scaler.save"):
+        path = tmp_path / name
+        path.write_bytes(b"fixture")
+        model_files.append(path)
+
+    def fake_real(input_path, output_dir, config):
+        Path(output_dir).mkdir(parents=True, exist_ok=True)
+        (Path(output_dir) / "prediction.txt").write_text(
+            f"{'ACGUACGU'}\t1.234567\n"
+        )
+        return True
+
+    monkeypatch.setattr(mrl, "run_real_prediction", fake_real)
+    result = mrl.run_mrl_prediction(
+        input_file=input_file,
+        output_dir=tmp_path / "out",
+        config={
+            "use_mock_mode": False,
+            "bert_checkpoint": str(model_files[0]),
+            "mrl_model_checkpoint": str(model_files[1]),
+            "scaler_path": str(model_files[2]),
+        },
+    )
+    assert result["result"]["method"] == "real"
+    assert (tmp_path / "out" / "prediction.txt").read_text().strip() == "ACGUACGU\t1.234567"
+    assert not (tmp_path / "out" / "mrl_predictions.csv").exists()
+
+
+def test_batch_failure_is_not_success(tmp_path):
+    """BUG-ERNIERNA-003: a failed batch cannot be returned as success."""
+    from src.jobs.manager import JobManager
+
+    manager = JobManager(tmp_path / "jobs")
+    results = [
+        {"input": "ok.txt", "status": "success"},
+        {"input": "bad.txt", "status": "failed"},
+    ]
+    assert manager._status_for_results(results) == "failed"
+    assert manager._status_for_results([{"status": "failed"}]) == "failed"
+    assert manager._status_for_results([{"status": "success"}]) == "completed"
+
+
+def test_cancelled_status_cannot_be_overwritten(tmp_path):
+    """BUG-ERNIERNA-004: cancellation is a terminal state."""
+    from src.jobs.manager import JobManager
+
+    manager = JobManager(tmp_path / "jobs")
+    job_id = "cancelme"
+    job_dir = tmp_path / "jobs" / job_id
+    job_dir.mkdir(parents=True)
+    manager._save_metadata(
+        job_id,
+        {
+            "job_id": job_id,
+            "job_name": "cancelme",
+            "status": "running",
+            "progress": {"current": 0, "total": 2},
+        },
+    )
+    assert manager._set_terminal_status(job_id, "cancelled") is True
+    manager._finish_job(job_id, "completed")
+    assert manager.get_job_status(job_id)["status"] == "cancelled"
+
+
+def test_async_commands_use_script_cli_names(tmp_path):
+    """BUG-ERNIERNA-002: generated child commands match argparse definitions."""
+    from src.jobs.manager import JobManager
+
+    manager = JobManager(tmp_path / "jobs")
+    cmd = manager._build_command(
+        str(REPO_ROOT / "scripts" / "secondary_structure_prediction.py"),
+        {
+            "input": str(REPO_ROOT / "examples/data/ss_prediction/bpRNA-1m_testseqs.fasta"),
+            "dataset": "bpRNA-1m",
+            "mock_mode": True,
+        },
+        str(tmp_path / "ss"),
+    )
+    assert cmd[0] == sys.executable
+    assert "--output" in cmd
+    assert "--mock-mode" in cmd
+    assert "--output_dir" not in cmd
+    assert "--mock_mode" not in cmd
+
+
+def test_setup_scripts_have_fail_fast_and_real_assertions():
+    """BUG-ERNIERNA-011: bundled shell tests cannot report success on failure."""
+    test_scripts = (REPO_ROOT / "test_scripts.sh").read_text()
+    assert "set -euo pipefail" in test_scripts
+    assert "python scripts/" not in test_scripts.split("set -euo pipefail", 1)[1].replace(
+        '"${PYTHON:-$PYTHON}" scripts/', ""
+    )
+    quick_setup = (REPO_ROOT / "quick_setup.sh").read_text()
+    assert "loguru" in quick_setup
+    assert "numpy" in quick_setup
