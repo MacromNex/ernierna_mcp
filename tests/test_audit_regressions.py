@@ -178,6 +178,80 @@ def test_public_3d_and_ss_tools_honor_requested_outputs(tmp_path):
     assert len(list(ss_dir.glob("*.ct"))) == 4
 
 
+def test_public_3d_and_ss_real_mode_fails_closed(tmp_path):
+    """BUG-ERNIERNA-001: 3D/SS never silently return mock in real mode."""
+    server = _server()
+    tools = server.mcp._tool_manager._tools
+    map_path = tmp_path / "real-must-fail.npy"
+    r3d = tools["predict_3d_closeness"].fn(
+        input_file=str(REPO_ROOT / "examples/data/test_seqs.txt"),
+        output_file=str(map_path),
+        mock_mode=False,
+    )
+    assert r3d["status"] == "error"
+    assert not map_path.exists()
+
+    ss_dir = tmp_path / "real-must-fail-ss"
+    rss = tools["predict_secondary_structure"].fn(
+        input_file=str(REPO_ROOT / "examples/data/ss_prediction/bpRNA-1m_testseqs.fasta"),
+        output_dir=str(ss_dir),
+        mock_mode=False,
+    )
+    assert rss["status"] == "error"
+    assert not list(ss_dir.glob("*.ct"))
+
+
+def test_cli_nested_config_reaches_nested_flattening(tmp_path):
+    """BUG-ERNIERNA-007: actual CLI path honors nested config precedence."""
+    input_file = tmp_path / "utr.fasta"
+    input_file.write_text(">seq_a\nACGUACGU\n")
+    config = tmp_path / "nested_false.json"
+    config.write_text(json.dumps({"processing": {"use_mock_mode": False}}))
+    output_dir = tmp_path / "cli-out"
+    proc = __import__("subprocess").run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/mrl_prediction.py"),
+            "--input",
+            str(input_file),
+            "--output",
+            str(output_dir),
+            "--config",
+            str(config),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=str(REPO_ROOT),
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "scripts")},
+    )
+    assert proc.returncode != 0
+    assert "Missing files" not in proc.stdout
+    assert not (output_dir / "mrl_predictions.csv").exists()
+
+
+def test_3d_real_branch_honors_requested_output(tmp_path, monkeypatch):
+    """BUG-ERNIERNA-009: real 3D output is relocated to the requested path."""
+    script = _script("closeness_3d_prediction")
+    input_file = tmp_path / "seq.txt"
+    input_file.write_text("ACGU\n")
+    target = tmp_path / "requested-real.npy"
+
+    def fake_real(input_path, output_dir, device, visualize=False):
+        Path(output_dir).mkdir(parents=True, exist_ok=True)
+        np.save(Path(output_dir) / "upstream_result_3d_closeness.npy", np.eye(4))
+        return True
+
+    monkeypatch.setattr(script, "run_real_prediction", fake_real)
+    result = script.run_closeness_3d_prediction(
+        input_file=input_file,
+        output_file=target,
+        config={"use_mock_mode": False},
+    )
+    assert result["result"]["method"] == "real"
+    assert target.is_file()
+    assert str(target) in result["result"]["prediction_files"]["closeness_maps"]
+
+
 def test_mrl_requested_output_is_created(tmp_path):
     """BUG-ERNIERNA-009: MRL writes the exact requested CSV path."""
     server = _server()
