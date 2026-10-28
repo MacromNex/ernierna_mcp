@@ -24,6 +24,12 @@ import sys
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List, Tuple
 import json
+try:
+    from lib.config import load_config
+    from lib.parsers import read_fasta as strict_read_fasta, _validate_record
+except ImportError:
+    from scripts.lib.config import load_config
+    from scripts.lib.parsers import read_fasta as strict_read_fasta, _validate_record
 
 # Essential scientific packages
 import numpy as np
@@ -55,6 +61,7 @@ def read_fasta(file_path: Path) -> List[Tuple[str, str]]:
     Returns:
         list: List of tuples (name, sequence)
     """
+    return strict_read_fasta(file_path)
     sequences = []
     with open(file_path, 'r') as f:
         current_name = None
@@ -95,7 +102,9 @@ def load_sequences_from_file(file_path: Path) -> List[Tuple[str, str]]:
             for i, line in enumerate(f, 1):
                 line = line.strip()
                 if line and not line.startswith('#'):
-                    sequences.append((f"seq_{i}", line.upper()))
+                    sequence = line.upper()
+                    _validate_record(f"seq_{i}", sequence)
+                    sequences.append((f"seq_{i}", sequence))
 
         return sequences
 
@@ -213,6 +222,41 @@ def run_real_prediction(input_file: Path, output_dir: Path, config: Dict[str, An
         print(f"stderr: {e.stderr}")
         return False
 
+
+def parse_real_predictions(output_dir: Path, sequences: List[Tuple[str, str]]) -> List[Dict[str, Any]]:
+    """Parse the upstream prediction.txt as ``<sequence>\\t<value>`` rows."""
+    prediction_file = output_dir / "prediction.txt"
+    if not prediction_file.is_file():
+        raise RuntimeError(f"Real MRL prediction did not create {prediction_file}")
+    rows = []
+    by_sequence = {}
+    for line in prediction_file.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) != 2:
+            raise ValueError(f"Malformed MRL prediction row: {line!r}")
+        sequence, value = parts
+        try:
+            score = float(value)
+        except ValueError as exc:
+            raise ValueError(f"Non-numeric MRL prediction: {value!r}") from exc
+        if not np.isfinite(score):
+            raise ValueError(f"Non-finite MRL prediction: {score}")
+        by_sequence[sequence] = score
+    missing = [name for name, sequence in sequences if sequence not in by_sequence]
+    if missing:
+        raise ValueError(f"Real MRL output is missing sequences: {', '.join(missing)}")
+    for name, sequence in sequences:
+        rows.append({
+            "sequence_name": name,
+            "sequence_length": len(sequence),
+            "sequence": sequence,
+            "mrl_score": by_sequence[sequence],
+            "confidence": None,
+        })
+    return rows
+
 # ==============================================================================
 # Core Function (main logic extracted from use case)
 # ==============================================================================
@@ -243,16 +287,28 @@ def run_mrl_prediction(
     """
     # Setup
     input_file = Path(input_file)
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    requested_output = kwargs.pop("output_file", None)
+    if "config_file" in kwargs:
+        file_config = load_config(kwargs.pop("config_file"))
+        config = {**file_config, **(config or {})}
+    if "mock_mode" in kwargs:
+        kwargs["use_mock_mode"] = bool(kwargs.pop("mock_mode"))
+    explicit = kwargs.pop("use_mock_mode", None)
+    config = {**DEFAULT_CONFIG, **(config or {})}
+    if explicit is not None:
+        config["use_mock_mode"] = explicit
+    config.update(kwargs)
 
     if not input_file.exists():
         raise FileNotFoundError(f"Input file not found: {input_file}")
 
-    # Setup output directory
     if output_dir is None:
         output_dir = Path(f"results/mrl_prediction_{input_file.stem}")
     else:
         output_dir = Path(output_dir)
+    if requested_output:
+        output_dir = Path(requested_output).parent
+        output_dir.mkdir(parents=True, exist_ok=True)
 
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -283,51 +339,42 @@ def run_mrl_prediction(
     mrl_model_exists = Path(config['mrl_model_checkpoint']).exists()
     scaler_exists = Path(config['scaler_path']).exists()
 
-    # Try real prediction first, fall back to mock
+    use_mock_mode = config.get("use_mock_mode", False)
     success = False
     predictions = []
 
-    if not config.get("use_mock_mode", False) and all([bert_model_exists, mrl_model_exists, scaler_exists]):
+    if not use_mock_mode and not all([bert_model_exists, mrl_model_exists, scaler_exists]):
+        missing = [
+            name for name, exists in (
+                ("BERT model", bert_model_exists),
+                ("MRL model", mrl_model_exists),
+                ("Scaler", scaler_exists),
+            )
+            if not exists
+        ]
+        raise FileNotFoundError(
+            f"Real MRL prediction requires missing assets: {', '.join(missing)}"
+        )
+
+    if not use_mock_mode:
         try:
             print("Attempting real ERNIE-RNA MRL prediction...")
             success = run_real_prediction(input_file, output_dir, config)
 
             if success:
-                # Try to load results (this would need to be adapted based on actual output format)
-                try:
-                    # This is a placeholder - actual implementation would need to parse
-                    # the specific output format from the real prediction script
-                    print("Note: Real prediction result parsing not yet implemented")
-                    print("Falling back to mock mode for result generation...")
-                    success = False
-                except Exception:
-                    success = False
+                predictions = parse_real_predictions(output_dir, sequences)
+            else:
+                raise RuntimeError("Real MRL prediction returned failure")
 
         except Exception as e:
-            print(f"Real prediction failed: {e}")
-            success = False
+            raise RuntimeError(f"Real MRL prediction failed: {e}") from e
 
-    # Use mock mode if real prediction failed or was requested
-    if not success or config.get("use_mock_mode", False):
-        if not success:
-            if not all([bert_model_exists, mrl_model_exists, scaler_exists]):
-                missing_files = []
-                if not bert_model_exists:
-                    missing_files.append("BERT model")
-                if not mrl_model_exists:
-                    missing_files.append("MRL model")
-                if not scaler_exists:
-                    missing_files.append("Scaler")
-                print(f"Missing files: {', '.join(missing_files)}")
-
-            print("Using mock mode...")
-        else:
-            print("Using mock mode as requested...")
-
+    if use_mock_mode:
+        print("Using mock mode as requested...")
         predictions = create_mock_mrl_predictions(sequences)
 
         # Save mock results
-        csv_file = output_dir / "mrl_predictions.csv"
+        csv_file = Path(requested_output) if requested_output else output_dir / "mrl_predictions.csv"
         text_file = output_dir / "mrl_detailed_results.txt"
 
         save_mrl_predictions_csv(predictions, csv_file)
@@ -358,8 +405,8 @@ def run_mrl_prediction(
         "analysis": analysis,
         "method": "real" if success and not config.get("use_mock_mode", False) else "mock",
         "output_files": {
-            "csv": str(output_dir / "mrl_predictions.csv"),
-            "text": str(output_dir / "mrl_detailed_results.txt")
+            "csv": str(Path(requested_output)) if requested_output else str(output_dir / "mrl_predictions.csv"),
+            "text": str(output_dir / "mrl_detailed_results.txt"),
         }
     }
 
@@ -397,8 +444,11 @@ def main():
                        help='Path to MRL prediction model checkpoint')
     parser.add_argument('--scaler-path',
                        help='Path to normalization scaler file')
-    parser.add_argument('--mock-mode', action='store_true',
-                       help='Force mock mode (useful for testing)')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--mock-mode', action='store_true',
+                      help='Force mock mode (useful for testing)')
+    mode.add_argument('--real-mode', action='store_true',
+                      help='Require real model inference')
 
     args = parser.parse_args()
 
@@ -420,6 +470,8 @@ def main():
         overrides['scaler_path'] = args.scaler_path
     if args.mock_mode:
         overrides['use_mock_mode'] = True
+    if args.real_mode:
+        overrides['use_mock_mode'] = False
 
     try:
         # Run MRL prediction

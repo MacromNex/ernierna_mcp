@@ -24,6 +24,12 @@ import tempfile
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List
 import json
+try:
+    from lib.config import load_config
+    from lib.parsers import _validate_record
+except ImportError:
+    from scripts.lib.config import load_config
+    from scripts.lib.parsers import _validate_record
 
 # Essential scientific packages
 import numpy as np
@@ -70,7 +76,9 @@ def load_sequences(file_path: Path) -> List[str]:
             for line in content.split('\n'):
                 line = line.strip()
                 if line and not line.startswith('#'):
-                    sequences.append(line.upper())
+                    sequence = line.upper()
+                    _validate_record(f"sequence_{len(sequences) + 1}", sequence)
+                    sequences.append(sequence)
 
     return sequences
 
@@ -167,6 +175,17 @@ def create_mock_predictions(sequences: List[str], output_dir: Path, visualize: b
 
     return output_files
 
+
+def move_requested_map(paths: List[str], requested_output: Optional[Path]) -> List[str]:
+    """Honor an explicit single-map output path without changing directory outputs."""
+    if not requested_output or not paths:
+        return paths
+    target = Path(requested_output)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    Path(paths[0]).replace(target)
+    paths[0] = str(target)
+    return paths
+
 def get_repo_script_path() -> Path:
     """Get path to the repo 3D closeness prediction script."""
     repo_path = Path(__file__).parent.parent / "repo" / "ERNIE-RNA" / "predict_3d_clossness.py"
@@ -254,7 +273,17 @@ def run_closeness_3d_prediction(
     """
     # Setup
     input_file = Path(input_file)
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    if "config_file" in kwargs:
+        file_config = load_config(kwargs.pop("config_file"))
+        config = {**file_config, **(config or {})}
+    if "mock_mode" in kwargs:
+        kwargs["use_mock_mode"] = bool(kwargs.pop("mock_mode"))
+    explicit = kwargs.pop("use_mock_mode", None)
+    requested_output = kwargs.pop("output_file", None)
+    config = {**DEFAULT_CONFIG, **(config or {})}
+    if explicit is not None:
+        config["use_mock_mode"] = explicit
+    config.update(kwargs)
 
     if not input_file.exists():
         raise FileNotFoundError(f"Input file not found: {input_file}")
@@ -283,11 +312,11 @@ def run_closeness_3d_prediction(
     for i, seq in enumerate(sequences, 1):
         print(f"  Sequence {i}: Length {len(seq)}")
 
-    # Try real prediction first, fall back to mock
+    use_mock_mode = config.get("use_mock_mode", False)
     success = False
     result_files = {}
 
-    if not config.get("use_mock_mode", False):
+    if not use_mock_mode:
         try:
             print("Attempting real ERNIE-RNA 3D closeness prediction...")
             success = run_real_prediction(
@@ -304,19 +333,20 @@ def run_closeness_3d_prediction(
                     "closeness_maps": [str(f) for f in map_files],
                     "visualizations": [str(f) for f in viz_files]
                 }
+                if not map_files:
+                    raise RuntimeError("Real 3D closeness prediction produced no maps")
+            else:
+                raise RuntimeError("Real 3D closeness prediction returned failure")
 
         except Exception as e:
-            print(f"Real prediction failed: {e}")
-            success = False
+            raise RuntimeError(f"Real 3D closeness prediction failed: {e}") from e
 
-    # Use mock mode if real prediction failed or was requested
-    if not success or config.get("use_mock_mode", False):
-        if not success:
-            print("Falling back to mock mode...")
-        else:
-            print("Using mock mode as requested...")
-
+    if use_mock_mode:
+        print("Using mock mode as requested...")
         result_files = create_mock_predictions(sequences, output_dir, config['visualize'])
+        result_files["closeness_maps"] = move_requested_map(
+            result_files["closeness_maps"], Path(requested_output) if requested_output else None
+        )
         print(f"Mock prediction completed! Files in: {output_dir}")
 
     # Load and analyze results
@@ -371,8 +401,11 @@ def main():
                        help='Computing device (cpu or cuda:0)')
     parser.add_argument('--visualize', action='store_true',
                        help='Create text visualizations of closeness maps')
-    parser.add_argument('--mock-mode', action='store_true',
-                       help='Force mock mode (useful for testing)')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--mock-mode', action='store_true',
+                      help='Force mock mode (useful for testing)')
+    mode.add_argument('--real-mode', action='store_true',
+                      help='Require real model inference')
 
     args = parser.parse_args()
 
@@ -390,6 +423,8 @@ def main():
         overrides['visualize'] = True
     if args.mock_mode:
         overrides['use_mock_mode'] = True
+    if args.real_mode:
+        overrides['use_mock_mode'] = False
 
     try:
         # Run 3D closeness prediction
