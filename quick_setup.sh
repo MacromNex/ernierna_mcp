@@ -2,7 +2,7 @@
 # Quick setup script for ERNIE-RNA MCP
 # RNA analysis using ERNIE-RNA models - Extract embeddings, predict secondary structure
 
-set -e
+set -euo pipefail
 cd "$(dirname "$0")"
 
 echo "Setting up ERNIE-RNA MCP..."
@@ -12,8 +12,14 @@ echo "Setting up ERNIE-RNA MCP..."
 (command -v conda >/dev/null 2>&1 && conda create -p ./env python=3.10 -y) || \
 (echo "Warning: Neither mamba nor conda found, creating venv instead" && python3 -m venv ./env)
 
-# Install MCP dependencies
-./env/bin/pip install --ignore-installed fastmcp
+# Install MCP and analysis dependencies.
+./env/bin/pip install --ignore-installed fastmcp loguru numpy tqdm pytest
+
+# The real model path needs torch and the upstream fairseq environment.
+if ! ./env/bin/python -c "import torch" >/dev/null 2>&1; then
+    echo "Warning: torch is not installed in ./env."
+    echo "Mock mode will work; real embedding requires the legacy model environment."
+fi
 
 echo "Setup complete for ERNIE-RNA MCP!"
 echo "To activate: conda activate ./env"
