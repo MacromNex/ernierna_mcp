@@ -139,6 +139,59 @@ def test_cli_nested_config_is_flattened(tmp_path):
     assert loaded["device"] == "cpu"
 
 
+def test_cli_nested_config_preserves_mock_mode(tmp_path):
+    """BUG-ERNIERNA-007: CLI config file mode reaches the script call path."""
+    config = tmp_path / "nested.json"
+    config.write_text(json.dumps({"processing": {"use_mock_mode": True}}))
+    script = _script("rna_embedding_extraction")
+    input_file = REPO_ROOT / "examples/data/test_seqs.txt"
+    output = tmp_path / "cli.npz"
+    script.run_rna_embedding_extraction(
+        input_file=input_file,
+        output_file=output,
+        config_file=config,
+    )
+    assert np.load(output).files
+
+
+def test_public_3d_and_ss_tools_honor_requested_outputs(tmp_path):
+    """BUG-ERNIERNA-001/009: public 3D/SS tools honor requested paths."""
+    server = _server()
+    tools = server.mcp._tool_manager._tools
+    map_path = tmp_path / "requested_map.npy"
+    r3d = tools["predict_3d_closeness"].fn(
+        input_file=str(REPO_ROOT / "examples/data/test_seqs.txt"),
+        output_file=str(map_path),
+        mock_mode=True,
+    )
+    assert r3d["status"] == "success"
+    assert map_path.is_file()
+    assert str(map_path) in r3d["result"]["prediction_files"]["closeness_maps"]
+
+    ss_dir = tmp_path / "requested_ss"
+    rss = tools["predict_secondary_structure"].fn(
+        input_file=str(REPO_ROOT / "examples/data/ss_prediction/bpRNA-1m_testseqs.fasta"),
+        output_dir=str(ss_dir),
+        mock_mode=True,
+    )
+    assert rss["status"] == "success"
+    assert len(list(ss_dir.glob("*.ct"))) == 4
+
+
+def test_mrl_requested_output_is_created(tmp_path):
+    """BUG-ERNIERNA-009: MRL writes the exact requested CSV path."""
+    server = _server()
+    target = tmp_path / "exact.csv"
+    result = server.mcp._tool_manager._tools["predict_mrl"].fn(
+        input_file=str(REPO_ROOT / "examples/data/MRL_data/seqs.fasta"),
+        output_file=str(target),
+        mock_mode=True,
+    )
+    assert result["status"] == "success"
+    assert target.is_file()
+    assert result["result"]["output_files"]["csv"] == str(target)
+
+
 def test_job_id_must_not_escape_jobs_root(tmp_path):
     """BUG-ERNIERNA-006: job identifiers are not path fragments."""
     from src.jobs.manager import JobManager
@@ -364,9 +417,10 @@ def test_cancel_running_batch_stops_following_items(tmp_path, monkeypatch):
     )
     manager = JobManager(tmp_path / "jobs")
     monkeypatch.setenv("ERNIERNA_JOB_PYTHON", sys.executable)
+    output_root = tmp_path / "job-output"
     submitted = manager.submit_job(
         script_path=str(script),
-        args={"output": str(tmp_path / "outputs")},
+        args={"output": str(output_root)},
         batch_inputs=[str(tmp_path / "one.txt"), str(tmp_path / "two.txt")],
     )
     job_id = submitted["job_id"]
@@ -378,7 +432,56 @@ def test_cancel_running_batch_stops_following_items(tmp_path, monkeypatch):
     assert manager.cancel_job(job_id)["status"] == "success"
     time.sleep(1.6)
     assert manager.get_job_status(job_id)["status"] == "cancelled"
-    assert not (tmp_path / "outputs").exists()
+    job_dir = tmp_path / "jobs" / job_id
+    assert len(list(job_dir.glob("job_*.log"))) == 1
+    assert not (output_root.parent / f"result_001_two.json").exists()
+
+
+def test_batch_failure_persists_failed_status(tmp_path, monkeypatch):
+    """BUG-ERNIERNA-003: a failing batch persists failed, not success."""
+    from src.jobs.manager import JobManager
+
+    script = tmp_path / "fail.py"
+    script.write_text("import sys; sys.exit(3)\n")
+    manager = JobManager(tmp_path / "jobs")
+    monkeypatch.setenv("ERNIERNA_JOB_PYTHON", sys.executable)
+    result = manager.submit_job(
+        script_path=str(script),
+        args={"output": str(tmp_path / "outputs")},
+        batch_inputs=[str(tmp_path / "bad.txt")],
+    )
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        status = manager.get_job_status(result["job_id"])
+        if status["status"] in {"completed", "failed", "cancelled"}:
+            break
+        time.sleep(0.02)
+    assert status["status"] == "failed"
+    assert manager.get_job_result(result["job_id"])["status"] == "error"
+
+
+def test_batch_execution_uses_real_script_entrypoint(tmp_path, monkeypatch):
+    """BUG-ERNIERNA-002: async child accepts script CLI and creates output."""
+    from src.jobs.manager import JobManager
+
+    manager = JobManager(tmp_path / "jobs")
+    monkeypatch.setenv("ERNIERNA_JOB_PYTHON", sys.executable)
+    result = manager.submit_job(
+        script_path=str(REPO_ROOT / "scripts/secondary_structure_prediction.py"),
+        args={"dataset": "bpRNA-1m", "mock_mode": True},
+        batch_inputs=[str(REPO_ROOT / "examples/data/ss_prediction/bpRNA-1m_testseqs.fasta")],
+    )
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        status = manager.get_job_status(result["job_id"])
+        if status["status"] in {"completed", "failed", "cancelled"}:
+            break
+        time.sleep(0.05)
+    assert status["status"] == "completed"
+    summary = manager.get_job_result(result["job_id"])["result"]
+    declared = Path(summary["results"][0]["output"])
+    assert declared.is_dir()
+    assert list(declared.glob("*.ct"))
 
 
 def test_async_commands_use_script_cli_names(tmp_path):
@@ -426,3 +529,25 @@ def test_test_scripts_propagates_missing_interpreter(tmp_path):
     )
     assert proc.returncode != 0
     assert "All tests completed" not in proc.stdout
+
+
+def test_smoke_script_propagates_import_failure(tmp_path):
+    """BUG-ERNIERNA-011: smoke script cannot report success after import failure."""
+    broken_root = tmp_path / "broken"
+    broken_root.mkdir()
+    (broken_root / "src").symlink_to(REPO_ROOT / "src", target_is_directory=True)
+    (broken_root / "scripts").symlink_to(REPO_ROOT / "scripts", target_is_directory=True)
+    (broken_root / "test_mcp_tools.py").write_text(
+        (REPO_ROOT / "test_mcp_tools.py").read_text().replace(
+            "from src.server import mcp", "raise ImportError('forced smoke failure')"
+        )
+    )
+    proc = __import__("subprocess").run(
+        [sys.executable, str(broken_root / "test_mcp_tools.py")],
+        cwd=str(broken_root),
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(broken_root)},
+    )
+    assert proc.returncode != 0
+    assert "MCP smoke test passed" not in proc.stdout
