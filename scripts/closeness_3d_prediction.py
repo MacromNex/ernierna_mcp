@@ -326,7 +326,7 @@ def run_closeness_3d_prediction(
         >>> print(result['output_dir'])
     """
     # Setup
-    input_file = Path(input_file)
+    input_file = Path(input_file).expanduser().resolve()
     if "config_file" in kwargs:
         file_config = load_config(kwargs.pop("config_file"))
         config = {**file_config, **(config or {})}
@@ -344,11 +344,13 @@ def run_closeness_3d_prediction(
 
     # Setup output directory
     if output_dir is None and requested_output:
-        output_dir = Path(requested_output).parent
+        output_dir = Path(requested_output).expanduser().resolve().parent
     elif output_dir is None:
-        output_dir = Path(f"results/3d_closeness_{input_file.stem}")
+        output_dir = Path(f"results/3d_closeness_{input_file.stem}").resolve()
     else:
-        output_dir = Path(output_dir)
+        output_dir = Path(output_dir).expanduser().resolve()
+    if requested_output is not None:
+        requested_output = Path(requested_output).expanduser().resolve()
 
     output_dir.mkdir(parents=True, exist_ok=True)
 

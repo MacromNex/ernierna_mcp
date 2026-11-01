@@ -335,7 +335,7 @@ def run_mrl_prediction(
         >>> print(result['output_dir'])
     """
     # Setup
-    input_file = Path(input_file)
+    input_file = Path(input_file).expanduser().resolve()
     requested_output = kwargs.pop("output_file", None)
     if "config_file" in kwargs:
         file_config = load_config(kwargs.pop("config_file"))
@@ -355,8 +355,10 @@ def run_mrl_prediction(
         output_dir = Path(f"results/mrl_prediction_{input_file.stem}")
     else:
         output_dir = Path(output_dir)
+    output_dir = output_dir.expanduser().resolve()
     if requested_output:
-        output_dir = Path(requested_output).parent
+        requested_output = Path(requested_output).expanduser().resolve()
+        output_dir = requested_output.parent
         output_dir.mkdir(parents=True, exist_ok=True)
 
     output_dir.mkdir(parents=True, exist_ok=True)

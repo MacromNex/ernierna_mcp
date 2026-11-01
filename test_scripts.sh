@@ -59,6 +59,6 @@ echo ""
 echo "🎯 Scripts are ready for MCP wrapping!"
 
 test -f results/script_tests/test_embeddings.npz
-test -f results/script_tests/structures/test_seq_1_ft.ct
+test -f results/script_tests/structures/test_seq_1_finetune_prediction.ct
 test -f results/script_tests/3d_closeness/sequence_1_3d_closeness.npy
 test -f results/script_tests/mrl_prediction/mrl_predictions.csv

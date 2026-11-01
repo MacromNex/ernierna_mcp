@@ -186,7 +186,7 @@ def run_secondary_structure_prediction(
         >>> print(result['output_dir'])
     """
     # Setup
-    input_file = Path(input_file)
+    input_file = Path(input_file).expanduser().resolve()
     if "config_file" in kwargs:
         file_config = load_config(kwargs.pop("config_file"))
         config = {**file_config, **(config or {})}
@@ -206,6 +206,7 @@ def run_secondary_structure_prediction(
         output_dir = Path(f"results/secondary_structures_{input_file.stem}")
     else:
         output_dir = Path(output_dir)
+    output_dir = output_dir.expanduser().resolve()
 
     output_dir.mkdir(parents=True, exist_ok=True)
 

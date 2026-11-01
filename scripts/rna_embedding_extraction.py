@@ -235,6 +235,8 @@ def run_rna_embedding_extraction(
     if explicit is not None:
         config["use_mock_mode"] = explicit
     config.update(kwargs)
+    if output_file is not None:
+        output_file = Path(output_file).expanduser().resolve()
 
     if not input_file.exists():
         raise FileNotFoundError(f"Input file not found: {input_file}")
@@ -276,9 +278,9 @@ def run_rna_embedding_extraction(
         print("Loading ERNIE-RNA model...")
         try:
             real_output_dir = (
-                Path(output_file).parent
+                output_file.parent
                 if output_file
-                else Path(f"results/embeddings_{input_file.stem}")
+                else Path(f"results/embeddings_{input_file.stem}").resolve()
             )
             real_output_dir.mkdir(parents=True, exist_ok=True)
             run_real_prediction(input_file, real_output_dir, config)

@@ -436,9 +436,23 @@ def test_real_mode_with_missing_models_never_falls_back_to_mock(tmp_path):
     """BUG-ERNIERNA-001/005: explicit real mode fails closed."""
     server = _server()
     input_file = REPO_ROOT / "examples/data/MRL_data/seqs.fasta"
+    config_file = tmp_path / "missing-assets.json"
+    config_file.write_text(
+        json.dumps(
+            {
+                "model": {
+                    "bert_checkpoint": str(tmp_path / "missing-bert.pt"),
+                    "mrl_model_checkpoint": str(tmp_path / "missing-mrl.pt"),
+                    "scaler_path": str(tmp_path / "missing-scaler.save"),
+                },
+                "processing": {"use_mock_mode": False, "device": "cpu"},
+            }
+        )
+    )
     result = server.mcp._tool_manager._tools["predict_mrl"].fn(
         input_file=str(input_file),
         output_file=str(tmp_path / "mrl.csv"),
+        config_file=str(config_file),
         mock_mode=False,
     )
     assert result["status"] == "error"
