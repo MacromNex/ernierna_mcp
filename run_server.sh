@@ -7,6 +7,14 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 export PYTHONPATH="$DIR:$PYTHONPATH"
 cd "$DIR"
 
+# Real-model scripts run in the legacy Python 3.9 environment when available.
+if [ -z "${ERNIERNA_MODEL_PYTHON:-}" ] && [ -x "$DIR/env_py39/bin/python" ]; then
+    export ERNIERNA_MODEL_PYTHON="$DIR/env_py39/bin/python"
+fi
+if [ -n "${ERNIERNA_MODEL_PYTHON:-}" ]; then
+    export ERNIERNA_JOB_PYTHON="${ERNIERNA_JOB_PYTHON:-$ERNIERNA_MODEL_PYTHON}"
+fi
+
 # Run the server with the interpreter created by quick_setup.sh.
 if [ -x "$DIR/env/bin/python" ]; then
     exec "$DIR/env/bin/python" "$DIR/src/server.py"

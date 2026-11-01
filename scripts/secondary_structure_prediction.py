@@ -17,6 +17,7 @@ Example:
 # Minimal Imports (only essential packages)
 # ==============================================================================
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -24,9 +25,11 @@ from typing import Union, Optional, Dict, Any, List, Tuple
 try:
     from lib.config import load_config
     from lib.parsers import read_fasta as strict_read_fasta
+    from lib.runtime import model_python, upstream_env
 except ImportError:
     from scripts.lib.config import load_config
     from scripts.lib.parsers import read_fasta as strict_read_fasta
+    from scripts.lib.runtime import model_python, upstream_env
 
 # ==============================================================================
 # Configuration (extracted from use case)
@@ -125,7 +128,7 @@ def run_real_prediction(input_file: Path, output_dir: Path, dataset_name: str, d
     device_arg = "0" if device.startswith("cuda") else "-1"
 
     cmd = [
-        'python', str(script_path),
+        model_python(), str(script_path),
         '--dataset_name', dataset_name,
         '--seqs_path', str(input_file),
         '--save_path', str(output_dir),
@@ -141,6 +144,7 @@ def run_real_prediction(input_file: Path, output_dir: Path, dataset_name: str, d
             text=True,
             check=True,
             cwd=str(script_path.parent),
+            env=upstream_env(script_path),
         )
         print("Secondary structure prediction completed successfully!")
         print("\nOutput:")

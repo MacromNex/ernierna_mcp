@@ -18,16 +18,20 @@ Example:
 # ==============================================================================
 import argparse
 import csv
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List, Tuple
 try:
     from lib.config import load_config
     from lib.parsers import read_fasta as strict_read_fasta, _validate_record
+    from lib.runtime import model_python, upstream_env
 except ImportError:
     from scripts.lib.config import load_config
     from scripts.lib.parsers import read_fasta as strict_read_fasta, _validate_record
+    from scripts.lib.runtime import model_python, upstream_env
 
 # Essential scientific packages
 import numpy as np
@@ -187,19 +191,51 @@ def get_repo_script_path() -> Path:
 
     return repo_path
 
+
+def _remap_checkpoint(model_path: Path, output_dir: Path, script_path: Path) -> Path:
+    """Copy a checkpoint with all storages mapped to CPU for portability."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        suffix=".pt",
+        prefix=".ernierna_mrl_",
+        dir=output_dir,
+        delete=False,
+    ) as temporary:
+        remapped = Path(temporary.name)
+    code = (
+        "import sys, torch; "
+        "obj=torch.load(sys.argv[1], map_location='cpu'); "
+        "torch.save(obj, sys.argv[2])"
+    )
+    subprocess.run(
+        [model_python(), "-c", code, str(model_path), str(remapped)],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=str(script_path.parent),
+        env=upstream_env(script_path),
+    )
+    return remapped
+
+
 def run_real_prediction(input_file: Path, output_dir: Path, config: Dict[str, Any]) -> bool:
     """Run the real ERNIE-RNA MRL prediction."""
     script_path = get_repo_script_path()
+    remapped_checkpoint = None
 
     # Map device to the upstream integer-only option.
     device_arg = "0" if str(config["device"]).startswith("cuda") else "-1"
+    model_path = Path(config['mrl_model_checkpoint']).expanduser().resolve()
+    if config.get("remap_checkpoint", True):
+        remapped_checkpoint = _remap_checkpoint(model_path, output_dir, script_path)
+        model_path = remapped_checkpoint
 
     cmd = [
-        'python', str(script_path),
+        model_python(), str(script_path),
         '--data_roots', str(input_file),
         '--output_dir', str(output_dir),
         '--bert_path', str(Path(config['bert_checkpoint']).expanduser().resolve()),
-        '--model_root', str(Path(config['mrl_model_checkpoint']).expanduser().resolve()),
+        '--model_root', str(model_path),
         '--scaler_root', str(Path(config['scaler_path']).expanduser().resolve()),
         '--device', device_arg
     ]
@@ -213,6 +249,7 @@ def run_real_prediction(input_file: Path, output_dir: Path, config: Dict[str, An
             text=True,
             check=True,
             cwd=str(script_path.parent),
+            env=upstream_env(script_path),
         )
         print("MRL prediction completed successfully!")
 
@@ -227,6 +264,12 @@ def run_real_prediction(input_file: Path, output_dir: Path, config: Dict[str, An
         print(f"stdout: {e.stdout}")
         print(f"stderr: {e.stderr}")
         return False
+    finally:
+        if remapped_checkpoint is not None:
+            try:
+                remapped_checkpoint.unlink()
+            except OSError:
+                pass
 
 
 def parse_real_predictions(output_dir: Path, sequences: List[Tuple[str, str]]) -> List[Dict[str, Any]]:

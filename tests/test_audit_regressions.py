@@ -275,6 +275,53 @@ def test_3d_requested_output_is_not_overwritten(tmp_path, monkeypatch):
     assert target.read_bytes() == b"keep"
 
 
+def test_3d_requested_output_can_equal_upstream_name(tmp_path, monkeypatch):
+    """BUG-ERNIERNA-009: matching upstream/requested paths are not self-conflicts."""
+    script = _script("closeness_3d_prediction")
+    input_file = tmp_path / "seqs.fasta"
+    input_file.write_text(">first\nACGU\n")
+    output_dir = tmp_path / "maps"
+    output_dir.mkdir()
+    target = output_dir / "first_closeness_pred.npy"
+
+    def fake_real(input_path, output_dir, device, visualize=False):
+        np.save(target, np.eye(4))
+        return True
+
+    monkeypatch.setattr(script, "run_real_prediction", fake_real)
+    result = script.run_closeness_3d_prediction(
+        input_file=input_file,
+        output_file=target,
+        config={"use_mock_mode": False},
+    )
+    assert target.is_file()
+    assert result["result"]["prediction_files"]["closeness_maps"] == [str(target)]
+
+
+def test_3d_requested_output_targets_first_sequence(tmp_path, monkeypatch):
+    """BUG-ERNIERNA-009: a single output request maps to input sequence one."""
+    script = _script("closeness_3d_prediction")
+    input_file = tmp_path / "seqs.fasta"
+    input_file.write_text(">first\nACGU\n>second\nGGC\n")
+    output_dir = tmp_path / "maps"
+    output_dir.mkdir()
+    target = tmp_path / "requested.npy"
+
+    def fake_real(input_path, output_dir, device, visualize=False):
+        np.save(Path(output_dir) / "second_closeness_pred.npy", np.eye(3))
+        np.save(Path(output_dir) / "first_closeness_pred.npy", np.eye(4))
+        return True
+
+    monkeypatch.setattr(script, "run_real_prediction", fake_real)
+    result = script.run_closeness_3d_prediction(
+        input_file=input_file,
+        output_file=target,
+        config={"use_mock_mode": False},
+    )
+    assert np.load(target).shape == (4, 4)
+    assert str(target) in result["result"]["prediction_files"]["closeness_maps"]
+
+
 def test_mrl_requested_output_is_created(tmp_path):
     """BUG-ERNIERNA-009: MRL writes the exact requested CSV path."""
     server = _server()
@@ -614,6 +661,14 @@ def test_setup_scripts_have_fail_fast_and_real_assertions():
     assert "numpy" in quick_setup
 
 
+def test_run_server_uses_legacy_python_for_real_models():
+    """BUG-ERNIERNA-005: normal server startup targets the model environment."""
+    run_server = (REPO_ROOT / "run_server.sh").read_text()
+    assert "ERNIERNA_MODEL_PYTHON" in run_server
+    assert "ERNIERNA_JOB_PYTHON" in run_server
+    assert "env_py39/bin/python" in run_server
+
+
 def test_test_scripts_propagates_missing_interpreter(tmp_path):
     """BUG-ERNIERNA-011: bundled test script must fail, never print success."""
     env = {**os.environ, "PYTHON": str(tmp_path / "missing-python")}
@@ -660,10 +715,12 @@ def test_real_cli_commands_match_upstream_argparse(tmp_path, monkeypatch):
     mrl = _script("mrl_prediction")
     commands = []
     cwds = []
+    envs = []
 
     def fake_run(cmd, **kwargs):
         commands.append(cmd)
         cwds.append(kwargs.get("cwd"))
+        envs.append(kwargs.get("env"))
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -671,6 +728,8 @@ def test_real_cli_commands_match_upstream_argparse(tmp_path, monkeypatch):
     monkeypatch.setattr(ss, "get_repo_script_path", lambda: tmp_path / "predict_ss_rna.py")
     monkeypatch.setattr(closeness, "get_repo_script_path", lambda: tmp_path / "predict_3d_clossness.py")
     monkeypatch.setattr(mrl, "get_repo_script_path", lambda: tmp_path / "predict_MRL.py")
+    legacy_python = str(tmp_path / "legacy" / "python")
+    monkeypatch.setenv("ERNIERNA_MODEL_PYTHON", legacy_python)
 
     input_file = tmp_path / "seqs.fasta"
     input_file.write_text(">seq\nACGU\n")
@@ -703,11 +762,16 @@ def test_real_cli_commands_match_upstream_argparse(tmp_path, monkeypatch):
             "mrl_model_checkpoint": str(model),
             "scaler_path": str(scaler),
             "device": "cpu",
+            "remap_checkpoint": False,
         },
     )
 
     embedding_cmd, ss_cmd, closeness_cmd, mrl_cmd = commands
+    assert [cmd[0] for cmd in commands] == [legacy_python] * 4
     assert cwds == [str(tmp_path)] * 4
+    assert [
+        Path(env["PYTHONPATH"].split(os.pathsep)[0]) for env in envs
+    ] == [tmp_path] * 4
     assert "--seqs_path" in embedding_cmd and "--save_path" in embedding_cmd
     assert "--ernie_rna_pretrained_checkpoint" in embedding_cmd
     assert embedding_cmd[embedding_cmd.index("--save_path") + 1] == str(output_dir) + "/"
@@ -784,6 +848,31 @@ def test_3d_real_prediction_keeps_input_headers(tmp_path, monkeypatch):
     )
     assert script.run_real_prediction(input_file, output_dir, "cpu", False)
     assert len(commands) == 1
+
+
+def test_3d_real_prediction_preserves_all_plain_text_sequences(tmp_path, monkeypatch):
+    """BUG-ERNIERNA-009: 3D upstream input must contain every sequence."""
+    script = _script("closeness_3d_prediction")
+    input_file = tmp_path / "seqs.txt"
+    input_file.write_text("ACGU\nGGCC\n")
+    output_dir = tmp_path / "maps"
+    output_dir.mkdir()
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        upstream_input = Path(cmd[cmd.index("--input_rna_file") + 1])
+        seen.append(upstream_input.read_text())
+        import subprocess
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    import subprocess
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        script, "get_repo_script_path", lambda: tmp_path / "predict_3d_clossness.py"
+    )
+    assert script.run_real_prediction(input_file, output_dir, "cpu", False)
+    assert seen[0].count(">") == 2
+    assert "ACGU" in seen[0] and "GGCC" in seen[0]
 
 
 def test_ss_mock_and_real_outputs_share_upstream_names(tmp_path):
@@ -886,6 +975,7 @@ def test_real_checkpoint_paths_are_resolved_before_cwd_change(tmp_path, monkeypa
             "mrl_model_checkpoint": "checkpoints/ERNIE-RNA_pretrain.pt",
             "scaler_path": "checkpoints/scaler.save",
             "device": "cpu",
+            "remap_checkpoint": False,
         },
     )
     embedding_cmd, mrl_cmd = commands
@@ -895,3 +985,48 @@ def test_real_checkpoint_paths_are_resolved_before_cwd_change(tmp_path, monkeypa
     assert Path(embedding_model).is_absolute()
     for flag in ("--bert_path", "--model_root", "--scaler_root"):
         assert Path(mrl_cmd[mrl_cmd.index(flag) + 1]).is_absolute()
+
+
+def test_mrl_remaps_checkpoint_with_legacy_python(tmp_path, monkeypatch):
+    """BUG-ERNIERNA-005: MRL checkpoint CUDA device indices are portable."""
+    import subprocess
+
+    mrl = _script("mrl_prediction")
+    input_file = tmp_path / "seqs.fasta"
+    input_file.write_text(">seq\nACGU\n")
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    source = tmp_path / "model.pt"
+    source.write_bytes(b"original")
+    scaler = tmp_path / "scaler.save"
+    scaler.write_bytes(b"x")
+    legacy_python = str(tmp_path / "legacy" / "python")
+    calls = []
+    remapped_paths = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        if "-c" in cmd:
+            remapped = Path(cmd[-1])
+            remapped.write_bytes(b"remapped")
+            remapped_paths.append(remapped)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setenv("ERNIERNA_MODEL_PYTHON", legacy_python)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(mrl, "get_repo_script_path", lambda: tmp_path / "predict_MRL.py")
+    assert mrl.run_real_prediction(
+        input_file,
+        output_dir,
+        {
+            "bert_checkpoint": str(source),
+            "mrl_model_checkpoint": str(source),
+            "scaler_path": str(scaler),
+            "device": "cuda:0",
+        },
+    )
+    assert calls[0][0][0] == legacy_python
+    assert calls[0][0][-2] == str(source)
+    main_cmd = calls[1][0]
+    assert main_cmd[main_cmd.index("--model_root") + 1] == str(remapped_paths[0])
+    assert not remapped_paths[0].exists()

@@ -29,9 +29,11 @@ import numpy as np
 try:
     from lib.config import load_config
     from lib.parsers import _validate_record
+    from lib.runtime import model_python, upstream_env
 except ImportError:
     from scripts.lib.config import load_config
     from scripts.lib.parsers import _validate_record
+    from scripts.lib.runtime import model_python, upstream_env
 
 # ==============================================================================
 # Configuration (extracted from use case)
@@ -171,9 +173,10 @@ def run_real_prediction(
         raise FileNotFoundError(f"Real embedding model not found: {model_path}")
 
     device = config.get("device", "cpu")
+    script_path = get_repo_script_path()
     cmd = [
-        sys.executable,
-        str(get_repo_script_path()),
+        model_python(),
+        str(script_path),
         "--seqs_path", str(input_file),
         "--save_path", str(output_dir) + os.sep,
         "--ernie_rna_pretrained_checkpoint", str(model_path.resolve()),
@@ -185,7 +188,8 @@ def run_real_prediction(
         capture_output=True,
         text=True,
         check=True,
-        cwd=str(get_repo_script_path().parent),
+        cwd=str(script_path.parent),
+        env=upstream_env(script_path),
     )
     if result.stdout:
         print(result.stdout)

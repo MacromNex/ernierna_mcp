@@ -17,17 +17,21 @@ Example:
 # Minimal Imports (only essential packages)
 # ==============================================================================
 import argparse
+import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List
 try:
     from lib.config import load_config
     from lib.parsers import _validate_record
+    from lib.runtime import model_python, upstream_env
 except ImportError:
     from scripts.lib.config import load_config
     from scripts.lib.parsers import _validate_record
+    from scripts.lib.runtime import model_python, upstream_env
 
 # Essential scientific packages
 import numpy as np
@@ -90,6 +94,27 @@ def create_fasta_file(sequences: List[str], fasta_path: Path) -> None:
         for i, seq in enumerate(sequences, 1):
             f.write(f">sequence_{i}\n")
             f.write(f"{seq}\n")
+
+
+def input_record_names(input_file: Path) -> List[str]:
+    """Return sanitized upstream output stems in input order."""
+    text = Path(input_file).read_text(encoding="utf-8")
+    if text.lstrip().startswith(">"):
+        names = [
+            line[1:].strip()
+            for line in text.splitlines()
+            if line.startswith(">")
+        ]
+    else:
+        names = [
+            f"sequence_{index}"
+            for index, line in enumerate(
+                line for line in text.splitlines() if line.strip() and not line.startswith("#")
+            )
+        ]
+    sanitized = ["".join(c if c.isalnum() else "_" for c in name) for name in names]
+    return [name or f"sequence_{index}" for index, name in enumerate(sanitized)]
+
 
 def save_closeness_map(closeness_map: np.ndarray, output_path: Path) -> None:
     """Save closeness map to NPY file."""
@@ -183,6 +208,8 @@ def move_requested_map(paths: List[str], requested_output: Optional[Path]) -> Li
     if not requested_output or not paths:
         return paths
     target = Path(requested_output)
+    if Path(paths[0]).resolve() == target.resolve():
+        return paths
     if target.exists():
         raise FileExistsError(f"Requested output already exists: {target}")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -206,9 +233,30 @@ def run_real_prediction(input_file: Path, output_dir: Path, device: str, visuali
     # Map device parameter
     device_arg = device if device.startswith('cpu') else device.replace(':', ':')
 
+    output_dir.mkdir(parents=True, exist_ok=True)
+    source_text = Path(input_file).read_text(encoding="utf-8")
+    if source_text.lstrip().startswith(">"):
+        upstream_fasta = source_text
+    else:
+        sequences = load_sequences(Path(input_file))
+        upstream_fasta = "".join(
+            f">sequence_{index}\n{sequence}\n"
+            for index, sequence in enumerate(sequences)
+        )
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        suffix=".fasta",
+        prefix=".ernierna_3d_",
+        dir=output_dir,
+        delete=False,
+        encoding="utf-8",
+    ) as temporary:
+        temporary.write(upstream_fasta)
+        upstream_input = Path(temporary.name)
+
     cmd = [
-        sys.executable, str(script_path),
-        '--input_rna_file', str(Path(input_file).resolve()),
+        model_python(), str(script_path),
+        '--input_rna_file', str(upstream_input.resolve()),
         '--device', device_arg,
         '--output_dir', str(output_dir)
     ]
@@ -228,6 +276,7 @@ def run_real_prediction(input_file: Path, output_dir: Path, device: str, visuali
             text=True,
             check=True,
             cwd=str(script_path.parent),
+            env=upstream_env(script_path),
         )
         print("3D closeness prediction completed successfully!")
 
@@ -242,6 +291,11 @@ def run_real_prediction(input_file: Path, output_dir: Path, device: str, visuali
         print(f"stdout: {e.stdout}")
         print(f"stderr: {e.stderr}")
         return False
+    finally:
+        try:
+            upstream_input.unlink()
+        except OSError:
+            pass
 
 # ==============================================================================
 # Core Function (main logic extracted from use case)
@@ -289,7 +343,9 @@ def run_closeness_3d_prediction(
         raise FileNotFoundError(f"Input file not found: {input_file}")
 
     # Setup output directory
-    if output_dir is None:
+    if output_dir is None and requested_output:
+        output_dir = Path(requested_output).parent
+    elif output_dir is None:
         output_dir = Path(f"results/3d_closeness_{input_file.stem}")
     else:
         output_dir = Path(output_dir)
@@ -326,7 +382,20 @@ def run_closeness_3d_prediction(
 
             if success:
                 # Scan output directory for generated files
-                map_files = list(output_dir.glob("*_closeness_pred.npy"))
+                found_maps = {
+                    path.name: path
+                    for path in output_dir.glob("*_closeness_pred.npy")
+                }
+                map_files = [
+                    found_maps[f"{name}_closeness_pred.npy"]
+                    for name in input_record_names(input_file)
+                    if f"{name}_closeness_pred.npy" in found_maps
+                ]
+                map_files.extend(
+                    path
+                    for name, path in sorted(found_maps.items())
+                    if path not in map_files
+                )
                 viz_files = list(output_dir.glob("*_closeness_pred.png"))
 
                 result_files = {
