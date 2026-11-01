@@ -245,13 +245,13 @@
     "mcp_options": [
       {
         "method": "fastmcp",
-        "command": "fastmcp install src/server.py --name ERNIE-RNA",
-        "status": "Recommended"
+        "command": "fastmcp install claude-code src/server.py --name ERNIE-RNA --python 3.10 --with-requirements requirements.lock --env \"PYTHONPATH=$(pwd)\" --env \"ERNIERNA_MODEL_PYTHON=$(pwd)/env_py39/bin/python\" --env \"ERNIERNA_JOB_PYTHON=$(pwd)/env_py39/bin/python\"",
+        "status": "Alternative; requires uv"
       },
       {
         "method": "manual",
-        "command": "claude mcp add ERNIE-RNA -- $(pwd)/run_server.sh",
-        "status": "Tested"
+        "command": "claude mcp add ERNIE-RNA -e ERNIERNA_MODEL_PYTHON=$(pwd)/env_py39/bin/python -e ERNIERNA_JOB_PYTHON=$(pwd)/env_py39/bin/python -- $(pwd)/run_server.sh",
+        "status": "Recommended and tested"
       }
     ]
   },

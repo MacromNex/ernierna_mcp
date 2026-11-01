@@ -1,8 +1,8 @@
 # Step 7: Integration Test Results
 
-> Historical preflight record. Current audited status is in `README.md` and
-> `/root/workspace/review report/ernierna_mcp/checkpoint.md`. Passing these
-> integration checks does not by itself establish production readiness.
+> Historical preflight record. Current audited status is in
+> [`ACCEPTANCE_STATUS.md`](../ACCEPTANCE_STATUS.md). Passing these integration
+> checks does not by itself establish production readiness.
 
 ## Test Information
 - **Test Date**: 2025-12-25
@@ -49,7 +49,8 @@
 - **Details**:
   - ❌ Initial attempt: Direct python path failed (environment issues)
   - ✅ Solution: Created `run_server.sh` wrapper with proper environment setup
-  - ✅ Registration: `claude mcp add ERNIE-RNA -- /path/to/run_server.sh`
+  - ✅ Registration: `claude mcp add ERNIE-RNA` with the legacy
+    `ERNIERNA_MODEL_PYTHON` and `ERNIERNA_JOB_PYTHON` environment values
   - ✅ Verification: `claude mcp list` shows "✓ Connected" status
 
 **Configuration Created**:
@@ -193,7 +194,10 @@ production use.
 cd /path/to/ernierna_mcp
 
 # Register with Claude Code
-claude mcp add ERNIE-RNA -- $(pwd)/run_server.sh
+claude mcp add ERNIE-RNA \
+  -e ERNIERNA_MODEL_PYTHON="$(pwd)/env_py39/bin/python" \
+  -e ERNIERNA_JOB_PYTHON="$(pwd)/env_py39/bin/python" \
+  -- "$(pwd)/run_server.sh"
 
 # Verify connection
 claude mcp list
@@ -212,19 +216,22 @@ claude mcp list
 
 # Remove and re-add server if needed
 claude mcp remove ERNIE-RNA
-claude mcp add ERNIE-RNA -- $(pwd)/run_server.sh
+claude mcp add ERNIE-RNA \
+  -e ERNIERNA_MODEL_PYTHON="$(pwd)/env_py39/bin/python" \
+  -e ERNIERNA_JOB_PYTHON="$(pwd)/env_py39/bin/python" \
+  -- "$(pwd)/run_server.sh"
 ```
 
 ### Development Commands
 ```bash
 # Test server startup
-env/bin/python src/server.py
+PYTHONPATH="$(pwd)" env/bin/python src/server.py
 
 # Test import without running
-env/bin/python -c "from src.server import mcp; print('OK')"
+PYTHONPATH="$(pwd)" env/bin/python -c "from src.server import mcp; print('OK')"
 
 # Check tool count
-env/bin/python -c "from src.server import mcp; print(f'{len(mcp._tool_manager._tools)} tools')"
+PYTHONPATH="$(pwd)" env/bin/python -c "from src.server import mcp; print(f'{len(mcp._tool_manager._tools)} tools')"
 
 # Start development server
 PYTHONPATH="$(pwd)" env/bin/fastmcp dev src/server.py

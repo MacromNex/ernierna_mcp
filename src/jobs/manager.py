@@ -491,6 +491,9 @@ class JobManager:
                 return
             metadata["status"] = status
             metadata["completed_at"] = datetime.now().isoformat()
+            if metadata.get("batch_inputs") is None:
+                progress = metadata.setdefault("progress", {"current": 0, "total": 1})
+                progress["current"] = progress.get("total", 1)
             if error:
                 metadata["error"] = error
             self._save_metadata(job_id, metadata)

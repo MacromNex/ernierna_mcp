@@ -20,10 +20,26 @@ fi
 ./env/bin/pip install -r ./requirements.lock
 
 # The real model path needs torch and the upstream fairseq environment.
-if ! ./env/bin/python -c "import torch" >/dev/null 2>&1; then
-    echo "Warning: torch is not installed in ./env."
-    echo "Mock mode will work; real embedding requires the legacy model environment."
+if [ ! -x ./env_py39/bin/python ]; then
+    if command -v mamba >/dev/null 2>&1; then
+        mamba env create -f repo/ERNIE-RNA/environment.yml -p ./env_py39 -y
+    elif command -v conda >/dev/null 2>&1; then
+        conda env create -f repo/ERNIE-RNA/environment.yml -p ./env_py39 -y
+    else
+        echo "Warning: mamba/conda not found; ./env_py39 was not created."
+    fi
 fi
 
-echo "Setup complete for ERNIE-RNA MCP!"
+if [ -x ./env_py39/bin/python ]; then
+    if ./env_py39/bin/python -c "import torch, fairseq" >/dev/null 2>&1; then
+        echo "Legacy real-model environment ready: ./env_py39"
+    else
+        echo "Warning: ./env_py39 exists but lacks torch/fairseq."
+    fi
+else
+    echo "Mock mode will work, but real-model calls require ./env_py39"
+    echo "or an explicit ERNIERNA_MODEL_PYTHON/ERNIERNA_JOB_PYTHON pair."
+fi
+
+echo "Setup complete for the ERNIE-RNA MCP control plane!"
 echo "To activate: conda activate ./env"

@@ -12,6 +12,7 @@
 - [Available Tools](#available-tools)
 - [Examples](#examples)
 - [Troubleshooting](#troubleshooting)
+- [Verification Status](#verification-status)
 
 ## Overview
 
@@ -68,7 +69,10 @@ cd ernierna_mcp
 bash quick_setup.sh
 ```
 
-This will automatically create the environment and install all dependencies.
+This creates the Python 3.10 MCP control environment. When mamba or conda is
+available, it also creates `./env_py39` for real-model inference. If neither is
+available, mock mode works but real-model calls require the legacy environment
+described under Manual Installation.
 
 ### Manual Installation (Alternative)
 
@@ -118,7 +122,7 @@ python scripts/rna_embedding_extraction.py \
 ```
 
 **Parameters:**
-- `--input, -i`: Input file with RNA sequences (one per line) (required)
+- `--input, -i`: Plain-text or FASTA file with RNA sequences (required)
 - `--output, -o`: Output path for embeddings (.npz file) (default: input.npz)
 - `--config, -c`: Configuration file (optional)
 - `--embedding-type`: Type of embeddings ('cls', 'sequence', 'attention') (default: cls)
@@ -178,7 +182,10 @@ python scripts/mrl_prediction.py \
 
 ```bash
 # Add MCP server to Claude Code
-claude mcp add ERNIE-RNA -- $(pwd)/run_server.sh
+claude mcp add ERNIE-RNA \
+  -e ERNIERNA_MODEL_PYTHON="$(pwd)/env_py39/bin/python" \
+  -e ERNIERNA_JOB_PYTHON="$(pwd)/env_py39/bin/python" \
+  -- "$(pwd)/run_server.sh"
 
 # Verify installation
 claude mcp list
@@ -190,9 +197,11 @@ The FastMCP Claude installer requires `uv` on `PATH`.
 
 ```bash
 fastmcp install claude-code src/server.py --name ERNIE-RNA \
-  --project "$(pwd)" \
-  --with-requirements requirements.txt \
-  --env "PYTHONPATH=$(pwd)"
+  --python 3.10 \
+  --with-requirements requirements.lock \
+  --env "PYTHONPATH=$(pwd)" \
+  --env "ERNIERNA_MODEL_PYTHON=$(pwd)/env_py39/bin/python" \
+  --env "ERNIERNA_JOB_PYTHON=$(pwd)/env_py39/bin/python"
 ```
 
 ### Option 3: Configure in settings.json
@@ -224,6 +233,9 @@ claude
 
 ### Example Prompts
 
+The prompts below use `mock_mode=true` so they run without model checkpoints.
+Remove that argument when you want real ERNIE-RNA inference.
+
 #### Tool Discovery
 ```
 What tools are available from ERNIE-RNA?
@@ -231,23 +243,23 @@ What tools are available from ERNIE-RNA?
 
 #### Basic Usage
 ```
-Use extract_rna_embeddings with input file @examples/data/test_seqs.txt
+Use extract_rna_embeddings with input file @examples/data/test_seqs.txt and mock_mode=true for a smoke test
 ```
 
 #### With Configuration
 ```
-Run predict_mrl on @examples/data/MRL_data/seqs.fasta using config @configs/mrl_prediction_config.json
+Run predict_mrl on @examples/data/MRL_data/seqs.fasta using config @configs/mrl_prediction_config.json and mock_mode=true for a smoke test
 ```
 
 #### Long-Running Tasks (Submit API)
 ```
-Submit submit_secondary_structure_prediction for @examples/data/ss_prediction/bpRNA-1m_testseqs.fasta
+Submit submit_secondary_structure_prediction for @examples/data/ss_prediction/bpRNA-1m_testseqs.fasta with mock_mode=true for a smoke test
 Then check the job status
 ```
 
 #### Batch Processing
 ```
-Process these files in batch using submit_batch_rna_embeddings:
+Process these files in batch using submit_batch_rna_embeddings with mock_mode=true for a smoke test:
 - @examples/data/test_seqs.txt
 - @examples/data/MRL_data/seqs.fasta
 ```
@@ -318,7 +330,7 @@ These tools return a job_id for tracking (> 10 minutes):
 
 | Tool | Description | Input Types |
 |------|-------------|-------------|
-| `submit_batch_rna_embeddings` | Batch RNA embedding extraction | Multiple .txt files |
+| `submit_batch_rna_embeddings` | Batch RNA embedding extraction | Multiple .txt/.fasta files |
 | `submit_batch_mrl_prediction` | Batch MRL prediction | Multiple .fasta files |
 | `submit_batch_3d_closeness` | Batch 3D closeness prediction | Multiple .txt/.fasta files |
 | `submit_batch_secondary_structure` | Batch secondary structure prediction | Multiple .fasta files |
@@ -360,7 +372,7 @@ python scripts/rna_embedding_extraction.py \
 
 **Using MCP (in Claude Code):**
 ```
-Use extract_rna_embeddings to process @examples/data/test_seqs.txt and save embeddings to results/example1/embeddings.npz with embedding_type "cls"
+Use extract_rna_embeddings to process @examples/data/test_seqs.txt and save embeddings to results/example1/embeddings.npz with embedding_type "cls" and mock_mode=true for a smoke test
 ```
 
 **Expected Output:**
@@ -383,7 +395,7 @@ python scripts/secondary_structure_prediction.py \
 
 **Using MCP (in Claude Code):**
 ```
-Run predict_secondary_structure on @examples/data/ss_prediction/bpRNA-1m_testseqs.fasta with dataset "bpRNA-1m" and save to results/structures
+Run predict_secondary_structure on @examples/data/ss_prediction/bpRNA-1m_testseqs.fasta with dataset "bpRNA-1m", save to results/structures, and use mock_mode=true for a smoke test
 ```
 
 **Expected Output:**
@@ -405,7 +417,7 @@ done
 
 **Using MCP (in Claude Code):**
 ```
-Submit batch processing for all FASTA files in @examples/data/ss_prediction/ using submit_batch_secondary_structure
+Submit batch processing for all FASTA files in @examples/data/ss_prediction/ using submit_batch_secondary_structure with mock_mode=true for a smoke test
 ```
 
 **Expected Output:**
@@ -493,7 +505,10 @@ claude mcp list
 
 # Re-add if needed
 claude mcp remove ERNIE-RNA
-claude mcp add ERNIE-RNA -- $(pwd)/run_server.sh
+claude mcp add ERNIE-RNA \
+  -e ERNIERNA_MODEL_PYTHON="$(pwd)/env_py39/bin/python" \
+  -e ERNIERNA_JOB_PYTHON="$(pwd)/env_py39/bin/python" \
+  -- "$(pwd)/run_server.sh"
 ```
 
 **Problem:** Tools not working
@@ -529,9 +544,14 @@ Use get_job_log with job_id "<job_id>" and tail 100 to see error details
 3. Set `mock_mode: false` in tool calls or config files
 
 **Problem:** Models not found
-- All tools default to mock mode for testing
-- Mock mode generates realistic outputs without requiring model downloads
-- Real models provide actual ERNIE-RNA predictions when available
+- Synchronous tools and the batch embedding/MRL/3D tools default to
+  `mock_mode=true`.
+- `submit_secondary_structure_prediction` and
+  `submit_batch_secondary_structure` default to real mode
+  (`mock_mode=false`); pass `mock_mode=true` explicitly for a no-model smoke
+  test.
+- Real models provide actual ERNIE-RNA predictions when the legacy environment
+  and checkpoints are available.
 
 ---
 
@@ -573,6 +593,15 @@ mamba run -p ./env_py39 python -c "import torch; import fairseq; print('Legacy e
 # Check tool count
 mamba run -p ./env python -c "from src.server import mcp; print(f'{len(list(mcp._tool_manager._tools))} tools loaded')"
 ```
+
+---
+
+## Verification Status
+
+The latest repository-local acceptance summary is in
+[`ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md). It records the tested real-model
+paths, current tool count, regression result, and explicitly marked
+client/auxiliary limitations.
 
 ---
 

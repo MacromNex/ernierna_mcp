@@ -28,11 +28,11 @@ import numpy as np
 
 try:
     from lib.config import load_config
-    from lib.parsers import _validate_record
+    from lib.parsers import parse_sequences
     from lib.runtime import model_python, upstream_env
 except ImportError:
     from scripts.lib.config import load_config
-    from scripts.lib.parsers import _validate_record
+    from scripts.lib.parsers import parse_sequences
     from scripts.lib.runtime import model_python, upstream_env
 
 # ==============================================================================
@@ -61,18 +61,8 @@ RNA_VOCAB = {
 # Inlined Utility Functions (simplified from repo)
 # ==============================================================================
 def load_sequences(file_path: Path) -> List[str]:
-    """Load RNA sequences from file. Simplified from repo/utils/io.py"""
-    sequences = []
-    with open(file_path, 'r') as f:
-        for line in f:
-            line = line.strip()
-            if line and not line.startswith('#'):  # Skip empty lines and comments
-                sequence = line.upper()
-                if sequence.startswith('>'):
-                    sequence = sequence[1:]
-                _validate_record(f"sequence_{len(sequences) + 1}", sequence)
-                sequences.append(sequence)
-    return sequences
+    """Load RNA sequences from plain text or a FASTA file."""
+    return [sequence for _, sequence in parse_sequences(file_path)]
 
 def save_embeddings(data: Dict[str, Any], file_path: Path) -> None:
     """Save embeddings to NPZ file. Simplified from repo/utils/io.py"""

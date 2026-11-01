@@ -22,7 +22,7 @@
 
 | Tool | Description | Source Script | Est. Runtime | Input Format |
 |------|-------------|---------------|--------------|--------------|
-| `extract_rna_embeddings` | Extract RNA sequence embeddings | `rna_embedding_extraction.py` | ~5 sec | Plain text (.txt) |
+| `extract_rna_embeddings` | Extract RNA sequence embeddings | `rna_embedding_extraction.py` | ~5 sec | Plain text or FASTA |
 | `predict_mrl` | Predict Mean Ribosome Loading | `mrl_prediction.py` | ~5 sec | FASTA (.fasta) |
 | `predict_3d_closeness` | Generate 3D closeness maps | `closeness_3d_prediction.py` | ~8 sec | Text/FASTA (.txt/.fasta) |
 | `predict_secondary_structure` | RNA secondary structure prediction | `secondary_structure_prediction.py` | ~10 sec | FASTA (.fasta) |
@@ -37,7 +37,7 @@
 **Parameters:**
 | Name | Type | Required | Default | Description |
 |------|------|----------|---------|-------------|
-| input_file | str | Yes | - | Input file containing RNA sequences (plain text, one per line) |
+| input_file | str | Yes | - | Plain-text or FASTA file containing RNA sequences |
 | output_file | str | No | `{input}.npz` | Output path for embeddings (.npz file) |
 | config_file | str | No | Default config | Configuration file path |
 | embedding_type | str | No | "cls" | Type: 'cls', 'sequence', or 'attention' |
@@ -143,7 +143,7 @@ Use submit_secondary_structure_prediction with input_file "examples/data/ss_pred
 
 | Tool | Description | Input Types | Output | Batch Support |
 |------|-------------|-------------|---------|---------------|
-| `submit_batch_rna_embeddings` | Batch RNA embedding extraction | Multiple .txt files | .npz files per input | ✅ Native |
+| `submit_batch_rna_embeddings` | Batch RNA embedding extraction | Multiple .txt/.fasta files | .npz files per input | ✅ Native |
 | `submit_batch_mrl_prediction` | Batch MRL prediction | Multiple .fasta files | .csv files per input | ✅ Native |
 | `submit_batch_3d_closeness` | Batch 3D closeness prediction | Multiple .txt/.fasta files | .npy files per input | ✅ Native |
 | `submit_batch_secondary_structure` | Batch secondary structure prediction | Multiple .fasta files | .ct files per input | ✅ Native |

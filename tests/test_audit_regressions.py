@@ -1,6 +1,7 @@
 """Regression tests for the 2026-10-28 ernierna_mcp audit findings."""
 
 import argparse
+import asyncio
 import csv
 import importlib
 import json
@@ -178,19 +179,51 @@ def test_public_3d_and_ss_tools_honor_requested_outputs(tmp_path):
     assert len(list(ss_dir.glob("*.ct"))) == 4
 
 
-def test_public_embedding_tool_returns_json_serializable_metadata(tmp_path):
+@pytest.mark.parametrize(
+    ("embedding_type", "artifact_key", "expected_shape"),
+    [
+        ("cls", "cls_embeddings", (2, 768)),
+        ("sequence", "token_embeddings", (2, 126, 768)),
+        ("attention", "attention_maps", (2, 12, 126, 126)),
+    ],
+)
+def test_public_embedding_tool_returns_json_serializable_metadata(
+    tmp_path, embedding_type, artifact_key, expected_shape
+):
     """Embedding artifacts stay in NPZ; the MCP response stays JSON-safe."""
+    from fastmcp import Client
+
     server = _server()
-    output = tmp_path / "embeddings.npz"
-    result = server.mcp._tool_manager._tools["extract_rna_embeddings"].fn(
-        input_file=str(REPO_ROOT / "examples/data/test_seqs.txt"),
-        output_file=str(output),
-        mock_mode=True,
-    )
+    output = tmp_path / f"{embedding_type}.npz"
+
+    async def call_tool():
+        async with Client(server.mcp) as client:
+            return await client.call_tool(
+                "extract_rna_embeddings",
+                {
+                    "input_file": str(REPO_ROOT / "examples/data/test_seqs.txt"),
+                    "output_file": str(output),
+                    "embedding_type": embedding_type,
+                    "mock_mode": True,
+                },
+            )
+
+    response = asyncio.run(call_tool())
+    result = response.data
 
     assert result["status"] == "success"
     assert output.is_file()
-    assert np.load(output).files
+    with np.load(output) as archive:
+        assert artifact_key in archive.files
+        assert archive[artifact_key].shape == expected_shape
+        assert archive[artifact_key].dtype == np.float32
+    artifact = result["result"]["artifacts"][artifact_key]
+    assert artifact == {
+        "shape": list(expected_shape),
+        "dtype": "float32",
+        "format": "npz",
+        "path": str(output),
+    }
     json.dumps(result, allow_nan=False)
 
 
@@ -428,6 +461,22 @@ def test_batch_embedding_output_is_an_npz_file(tmp_path):
     assert "--embedding_type" not in cmd
 
 
+def test_public_embedding_tool_accepts_fasta_records(tmp_path):
+    """Embedding inputs support the FASTA files advertised by its batch tool."""
+    server = _server()
+    output = tmp_path / "fasta-embeddings.npz"
+    result = server.mcp._tool_manager._tools["extract_rna_embeddings"].fn(
+        input_file=str(REPO_ROOT / "examples/data/MRL_data/seqs.fasta"),
+        output_file=str(output),
+        mock_mode=True,
+    )
+
+    assert result["status"] == "success"
+    with np.load(output) as archive:
+        assert archive["cls_embeddings"].shape == (2, 768)
+        assert archive["sequence_lengths"].tolist() == [248, 212]
+
+
 def test_embedding_type_is_validated_and_selected(tmp_path):
     """BUG-ERNIERNA-001: embedding_type changes the persisted representation."""
     embedding = _script("rna_embedding_extraction")
@@ -578,6 +627,34 @@ def test_cancelled_status_cannot_be_overwritten(tmp_path):
     assert manager.get_job_status(job_id)["status"] == "cancelled"
 
 
+def test_completed_single_job_reports_full_progress(tmp_path):
+    """Terminal single jobs must not remain at zero progress."""
+    from src.jobs.manager import JobManager
+
+    manager = JobManager(tmp_path / "jobs")
+    job_id = "singlejob"
+    job_dir = tmp_path / "jobs" / job_id
+    job_dir.mkdir(parents=True)
+    manager._save_metadata(
+        job_id,
+        {
+            "job_id": job_id,
+            "job_name": "singlejob",
+            "script": "script.py",
+            "args": {},
+            "batch_inputs": None,
+            "status": "running",
+            "progress": {"current": 0, "total": 1},
+        },
+    )
+
+    manager._finish_job(job_id, "completed")
+
+    status = manager.get_job_status(job_id)
+    assert status["status"] == "completed"
+    assert status["progress"] == {"current": 1, "total": 1}
+
+
 def test_cancel_running_batch_stops_following_items(tmp_path, monkeypatch):
     """BUG-ERNIERNA-004: a running batch does not start later inputs after cancel."""
     from src.jobs.manager import JobManager
@@ -692,6 +769,59 @@ def test_setup_scripts_have_fail_fast_and_real_assertions():
     assert "fastmcp==2.14.7" in lock
     assert "loguru==" in lock
     assert "numpy==" in lock
+
+
+def test_readme_fastmcp_install_command_uses_existing_runtime_contract():
+    """README install commands must use real files and the legacy interpreter."""
+    readme = (REPO_ROOT / "README.md").read_text()
+    quick_setup = (REPO_ROOT / "quick_setup.sh").read_text()
+
+    assert "--with-requirements requirements.txt" not in readme
+    assert "--with-requirements requirements.lock" in readme
+    assert "--python 3.10" in readme
+    assert "ERNIERNA_MODEL_PYTHON" in readme
+    assert "ERNIERNA_JOB_PYTHON" in readme
+    assert "repo/ERNIE-RNA/environment.yml" in quick_setup
+    assert "env_py39/bin/python" in quick_setup
+
+
+def test_readme_documents_submit_default_modes_accurately():
+    """README must not claim every tool defaults to mock mode."""
+    readme = (REPO_ROOT / "README.md").read_text()
+    assert "All tools default to mock mode" not in readme
+    assert "submit_secondary_structure_prediction" in readme
+    assert "submit_batch_secondary_structure" in readme
+    assert "default to real" in readme.lower()
+
+
+def test_tracked_docs_do_not_advertise_obsolete_commands():
+    """Tracked documentation must not retain known-broken commands or paths."""
+    readme = (REPO_ROOT / "README.md").read_text()
+    assert "claude mcp add ERNIE-RNA -- $(pwd)/run_server.sh" not in readme
+    assert "Batch RNA embedding extraction | Multiple .txt/.fasta files" in readme
+
+    info = json.loads((REPO_ROOT / "reports" / "readme_info.json").read_text())
+    fastmcp_option = next(
+        option for option in info["installation"]["mcp_options"]
+        if option["method"] == "fastmcp"
+    )
+    assert fastmcp_option["command"].startswith("fastmcp install claude-code")
+    assert "requirements.lock" in fastmcp_option["command"]
+
+    step7 = (REPO_ROOT / "reports" / "step7_integration.md").read_text()
+    assert "claude mcp add ERNIE-RNA -- $(pwd)/run_server.sh" not in step7
+    assert "PYTHONPATH=\"$(pwd)\" env/bin/python src/server.py" in step7
+    assert not any(
+        line.strip() == "env/bin/python src/server.py"
+        for line in step7.splitlines()
+    )
+    step6 = (REPO_ROOT / "reports" / "step6_mcp_tools.md").read_text()
+    assert "Batch RNA embedding extraction | Multiple .txt/.fasta files" in step6
+
+    status = (REPO_ROOT / "INTEGRATION_STATUS.md").read_text()
+    assert "ACCEPTANCE_STATUS.md" in status
+    assert "/root/workspace/review report" not in status
+    assert (REPO_ROOT / "ACCEPTANCE_STATUS.md").is_file()
 
 
 def test_run_server_uses_legacy_python_for_real_models():

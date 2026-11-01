@@ -1,8 +1,8 @@
 # ERNIE-RNA MCP Integration Status
 
-> Historical integration record. Current audited status is in `README.md` and
-> `/root/workspace/review report/ernierna_mcp/checkpoint.md`. These checks do
-> not by themselves establish production readiness.
+> Historical integration record. Current audited status is in
+> [`ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md). These checks do not by
+> themselves establish production readiness.
 
 ## 🎉 Step 7: Integration Testing - **COMPLETED**
 
