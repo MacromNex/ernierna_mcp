@@ -108,8 +108,8 @@ def predict_secondary_structure(input_file, output_dir, dataset_name='bpRNA-1m',
 
         # Create mock CT files for each sequence
         for seq_name, seq in sequences:
-            ct_file_path = os.path.join(output_dir, f"{seq_name}_ft.ct")
-            zeroshot_file_path = os.path.join(output_dir, f"{seq_name}_zeroshot.ct")
+            ct_file_path = os.path.join(output_dir, f"{seq_name}_finetune_prediction.ct")
+            zeroshot_file_path = os.path.join(output_dir, f"{seq_name}_zeroshot_prediction.ct")
 
             # Create mock CT content (simplified format)
             seq_len = len(seq)
@@ -125,11 +125,14 @@ def predict_secondary_structure(input_file, output_dir, dataset_name='bpRNA-1m',
                     pair = 0  # Mock no pairing for simplicity
                     f.write(f"{i:6}  {nucleotide}  {i-1:6}  {i+1:6}  {pair:6}  {i:6}\n")
 
-            print(f"Mock CT files created: {seq_name}_ft.ct, {seq_name}_zeroshot.ct")
+            print(
+                f"Mock CT files created: {seq_name}_finetune_prediction.ct, "
+                f"{seq_name}_zeroshot_prediction.ct"
+            )
 
         print(f"\nMock prediction completed! Output files in: {output_dir}")
-        print(f"Fine-tuned predictions: *_ft.ct")
-        print(f"Zero-shot predictions: *_zeroshot.ct")
+        print(f"Fine-tuned predictions: *_finetune_prediction.ct")
+        print(f"Zero-shot predictions: *_zeroshot_prediction.ct")
         return True
 
     # Construct command to run the original script
