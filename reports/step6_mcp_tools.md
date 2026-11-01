@@ -378,12 +378,12 @@ mamba run -p ./env python test_mcp_tools.py
 
 ## Summary
 
-The ERNIE-RNA MCP server provides 22 tools across 5 categories:
+The ERNIE-RNA MCP server provides 17 tools across 5 categories:
 - **6 Job Management tools** for async operations
 - **4 Synchronous tools** for immediate results
 - **1 Submit tool** for long-running tasks
 - **4 Batch processing tools** for multiple files
 - **2 Utility tools** for discovery and help
-- **5 Example datasets** for testing and validation
 
-All tools support both mock mode (for testing) and real mode (for production), with comprehensive error handling, progress tracking, and result management.
+The analysis tools support both mock mode and real mode. The repository also
+includes five example input files for testing and validation.

@@ -220,6 +220,10 @@ All use cases completed successfully in the available environment without memory
 
 ## Recommendations for Production Use
 
+> Historical note: the current audit has since exercised real GPU paths. This
+> section is retained as a record of pre-audit recommendations and does not
+> establish production acceptance.
+
 1. **Download Models**: Download the required ERNIE-RNA pretrained models from the provided Google Drive links
 2. **Install matplotlib**: Complete the matplotlib installation for full visualization support
 3. **GPU Support**: Test with GPU devices for improved performance on large datasets
@@ -230,5 +234,6 @@ All use cases completed successfully in the available environment without memory
 - Mock modes provide excellent demonstrations of the workflows
 - All CLI interfaces are working correctly
 - Error handling is robust with informative messages
-- The codebase is ready for production use once models are downloaded
+- Production readiness requires deployment-specific scientific and operational
+  acceptance in addition to model availability
 - Environment setup is stable and reproducible

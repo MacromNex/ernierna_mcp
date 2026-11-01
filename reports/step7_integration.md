@@ -1,5 +1,9 @@
 # Step 7: Integration Test Results
 
+> Historical preflight record. Current audited status is in `README.md` and
+> `/root/workspace/review report/ernierna_mcp/checkpoint.md`. Passing these
+> integration checks does not by itself establish production readiness.
+
 ## Test Information
 - **Test Date**: 2025-12-25
 - **Server Name**: ERNIE-RNA
@@ -51,9 +55,10 @@
 **Configuration Created**:
 ```bash
 # run_server.sh
-export PYTHONPATH="/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/ernierna_mcp:$PYTHONPATH"
-cd /home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/ernierna_mcp
-exec ./env/bin/python3.10 ./src/server.py
+DIR="$(cd "$(dirname "$0")" && pwd)"
+export PYTHONPATH="$DIR:$PYTHONPATH"
+cd "$DIR"
+exec "$DIR/env/bin/python" "$DIR/src/server.py"
 ```
 
 ### 3. Server Startup Testing
@@ -162,7 +167,7 @@ exec ./env/bin/python3.10 ./src/server.py
 | **Pass Rate** | 100% |
 | **Issues Found** | 2 |
 | **Issues Resolved** | 2 |
-| **Ready for Production** | ✅ **YES** |
+| **Production Readiness** | **NOT ESTABLISHED** |
 | **Manual Testing Ready** | ✅ **YES** |
 
 The ERNIE-RNA MCP server has successfully passed all automated pre-flight and installation tests. The server is properly registered with Claude Code, all 17 tools are functional, and comprehensive test prompts are ready for manual execution.
@@ -174,7 +179,9 @@ The ERNIE-RNA MCP server has successfully passed all automated pre-flight and in
 - ✅ Comprehensive test suite ready for manual execution
 - ✅ Example data files available for realistic testing
 
-**Confidence Level**: **HIGH** - Ready for comprehensive manual testing and production use.
+**Confidence Level**: **HIGH** for installation and integration smoke checks;
+task-specific scientific and operational validation is still required before
+production use.
 
 ---
 
@@ -183,7 +190,7 @@ The ERNIE-RNA MCP server has successfully passed all automated pre-flight and in
 ### Installation Commands
 ```bash
 # Navigate to MCP directory
-cd /home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/ernierna_mcp
+cd /path/to/ernierna_mcp
 
 # Register with Claude Code
 claude mcp add ERNIE-RNA -- $(pwd)/run_server.sh
@@ -220,7 +227,7 @@ env/bin/python -c "from src.server import mcp; print('OK')"
 env/bin/python -c "from src.server import mcp; print(f'{len(mcp._tool_manager._tools)} tools')"
 
 # Start development server
-env/bin/python -m fastmcp dev src/server.py
+PYTHONPATH="$(pwd)" env/bin/fastmcp dev src/server.py
 ```
 
 ### File Locations
