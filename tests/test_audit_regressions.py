@@ -657,6 +657,7 @@ def test_setup_scripts_have_fail_fast_and_real_assertions():
         '"${PYTHON:-$PYTHON}" scripts/', ""
     )
     quick_setup = (REPO_ROOT / "quick_setup.sh").read_text()
+    assert "fastmcp==2.14.7" in quick_setup
     assert "loguru" in quick_setup
     assert "numpy" in quick_setup
 

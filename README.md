@@ -83,7 +83,7 @@ mamba activate ./env
 mamba env create -f repo/ERNIE-RNA/environment.yml -p ./env_py39 -y
 
 # Install MCP dependencies
-pip install fastmcp loguru --ignore-installed
+pip install 'fastmcp==2.14.7' 'loguru==0.7.3' --ignore-installed
 ```
 
 ---
@@ -464,7 +464,7 @@ The `configs/` directory contains configuration templates:
 mamba create -p ./env python=3.10 -y
 mamba env create -f repo/ERNIE-RNA/environment.yml -p ./env_py39 -y
 mamba activate ./env
-pip install fastmcp loguru click pandas numpy tqdm
+pip install 'fastmcp==2.14.7' 'loguru==0.7.3' click pandas 'numpy==1.26.4' 'tqdm==4.66.2'
 ```
 
 **Problem:** Import errors
