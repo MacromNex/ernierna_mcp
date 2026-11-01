@@ -19,12 +19,16 @@ import os
 import sys
 import argparse
 import subprocess
+from pathlib import Path
 import numpy as np
 
 # Add the repo source to path for imports
 PROJECT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 REPO_DIR = os.path.join(PROJECT_DIR, 'repo', 'ERNIE-RNA')
 sys.path.append(REPO_DIR)
+SCRIPTS_DIR = os.path.join(PROJECT_DIR, 'scripts')
+sys.path.insert(0, SCRIPTS_DIR)
+from mrl_prediction import _remap_checkpoint
 
 
 def read_fasta(filepath):
@@ -126,20 +130,22 @@ def predict_mrl(input_file, output_dir='mrl_results', device='cpu',
 
     # Construct command to run the original script
     script_path = os.path.join(REPO_DIR, 'predict_MRL.py')
-
-    cmd = [
-        'python', script_path,
-        '--data_roots', input_file,
-        '--bert_path', bert_path,
-        '--model_root', model_path,
-        '--scaler_root', scaler_path,
-        '--output_dir', output_dir,
-        '--device', device_arg
-    ]
-
-    print(f"Running command: {' '.join(cmd)}")
+    remapped_model = None
 
     try:
+        # The original checkpoint contains cuda:7 storage locations; remap it
+        # to CPU before loading so it is portable across hosts.
+        remapped_model = _remap_checkpoint(Path(model_path), Path(output_dir), Path(script_path))
+        cmd = [
+            sys.executable, script_path,
+            '--data_roots', input_file,
+            '--bert_path', bert_path,
+            '--model_root', str(remapped_model),
+            '--scaler_root', scaler_path,
+            '--output_dir', output_dir,
+            '--device', device_arg
+        ]
+        print(f"Running command: {' '.join(cmd)}")
         # Run the prediction
         child_env = os.environ.copy()
         child_env['PYTHONPATH'] = REPO_DIR
@@ -170,6 +176,12 @@ def predict_mrl(input_file, output_dir='mrl_results', device='cpu',
         print(f"Error: Could not find the prediction script at {script_path}")
         print("Make sure the ERNIE-RNA repository is properly set up.")
         return False
+    finally:
+        if remapped_model is not None:
+            try:
+                Path(remapped_model).unlink()
+            except OSError:
+                pass
 
 
 def analyze_results(output_dir, input_file):
