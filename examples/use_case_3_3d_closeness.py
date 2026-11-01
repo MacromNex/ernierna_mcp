@@ -23,7 +23,9 @@ import subprocess
 import tempfile
 
 # Add the repo source to path for imports
-sys.path.append(os.path.join(os.path.dirname(__file__), '../repo/ERNIE-RNA'))
+PROJECT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+REPO_DIR = os.path.join(PROJECT_DIR, 'repo', 'ERNIE-RNA')
+sys.path.append(REPO_DIR)
 
 
 def create_fasta_from_sequences(sequences, output_path):
@@ -87,6 +89,8 @@ def predict_3d_closeness(input_file, output_dir='3d_closeness_results', device='
     Returns:
         bool: Success status
     """
+    input_file = os.path.abspath(input_file)
+    output_dir = os.path.abspath(output_dir)
     print(f"Predicting 3D closeness for sequences in: {input_file}")
     print(f"Output directory: {output_dir}")
     print(f"Device: {device}")
@@ -117,7 +121,7 @@ def predict_3d_closeness(input_file, output_dir='3d_closeness_results', device='
         return False
 
     # Check if model files exist (likely missing)
-    checkpoint_dir = os.path.join(os.path.dirname(__file__), '../checkpoint')
+    checkpoint_dir = os.path.join(PROJECT_DIR, 'checkpoint')
     main_model_path = os.path.join(checkpoint_dir, 'ERNIE-RNA_checkpoint', 'ERNIE-RNA_pretrain.pt')
 
     if not os.path.exists(main_model_path):
@@ -174,7 +178,7 @@ def predict_3d_closeness(input_file, output_dir='3d_closeness_results', device='
     device_arg = device if device.startswith('cpu') else device.replace(':', ':')
 
     # Construct command to run the original script
-    script_path = os.path.join(os.path.dirname(__file__), '../repo/ERNIE-RNA/predict_3d_clossness.py')
+    script_path = os.path.join(REPO_DIR, 'predict_3d_clossness.py')
 
     cmd = [
         'python', script_path,
@@ -190,7 +194,12 @@ def predict_3d_closeness(input_file, output_dir='3d_closeness_results', device='
 
     try:
         # Run the prediction
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        child_env = os.environ.copy()
+        child_env['PYTHONPATH'] = REPO_DIR
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, check=True,
+            cwd=REPO_DIR, env=child_env,
+        )
         print("3D closeness prediction completed successfully!")
 
         if result.stdout:
@@ -295,7 +304,7 @@ def main():
             for f in os.listdir(data_dir):
                 if f.endswith(('.txt', '.fasta', '.fa')):
                     print(f"  {os.path.join(data_dir, f)}")
-        return
+        return 1
 
     # Read input sequences for analysis
     sequences = read_sequences(args.input)
@@ -318,7 +327,9 @@ def main():
         print(f"- Results can be used for RNA structure analysis and validation")
         if args.visualize:
             print(f"- Check the generated PNG files for visual representations")
+        return 0
+    return 1
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

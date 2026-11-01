@@ -232,7 +232,7 @@ def run_real_prediction(input_file: Path, output_dir: Path, config: Dict[str, An
 
     cmd = [
         model_python(), str(script_path),
-        '--data_roots', str(input_file),
+        '--data_roots', str(Path(input_file).expanduser().resolve()),
         '--output_dir', str(output_dir),
         '--bert_path', str(Path(config['bert_checkpoint']).expanduser().resolve()),
         '--model_root', str(model_path),

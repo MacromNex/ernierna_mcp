@@ -177,7 +177,7 @@ def run_real_prediction(
     cmd = [
         model_python(),
         str(script_path),
-        "--seqs_path", str(input_file),
+        "--seqs_path", str(Path(input_file).expanduser().resolve()),
         "--save_path", str(output_dir) + os.sep,
         "--ernie_rna_pretrained_checkpoint", str(model_path.resolve()),
         "--device", "0" if str(device).startswith("cuda") else "-1",

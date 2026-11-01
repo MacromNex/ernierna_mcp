@@ -83,7 +83,7 @@ mamba activate ./env
 mamba env create -f repo/ERNIE-RNA/environment.yml -p ./env_py39 -y
 
 # Install MCP dependencies
-pip install 'fastmcp==2.14.7' 'loguru==0.7.3' --ignore-installed
+pip install -r requirements.lock
 ```
 
 ---
@@ -113,7 +113,8 @@ mamba activate ./env
 python scripts/rna_embedding_extraction.py \
   --input examples/data/test_seqs.txt \
   --output results/embeddings.npz \
-  --config configs/rna_embedding_config.json
+  --config configs/rna_embedding_config.json \
+  --device cuda:0 --real-mode
 ```
 
 **Parameters:**
@@ -129,7 +130,8 @@ python scripts/rna_embedding_extraction.py \
 python scripts/secondary_structure_prediction.py \
   --input examples/data/ss_prediction/bpRNA-1m_testseqs.fasta \
   --output results/structures \
-  --dataset bpRNA-1m
+  --dataset bpRNA-1m \
+  --device cuda:0 --real-mode
 ```
 
 **Parameters:**
@@ -144,7 +146,8 @@ python scripts/secondary_structure_prediction.py \
 python scripts/closeness_3d_prediction.py \
   --input examples/data/test_seqs.txt \
   --output results/3d_maps \
-  --visualize
+  --visualize \
+  --device cuda:0 --real-mode
 ```
 
 **Parameters:**
@@ -158,7 +161,8 @@ python scripts/closeness_3d_prediction.py \
 ```bash
 python scripts/mrl_prediction.py \
   --input examples/data/MRL_data/seqs.fasta \
-  --output results/mrl_predictions
+  --output results/mrl_predictions \
+  --device cuda:0 --real-mode
 ```
 
 **Parameters:**
@@ -346,7 +350,8 @@ These tools return a job_id for tracking (> 10 minutes):
 python scripts/rna_embedding_extraction.py \
   --input examples/data/test_seqs.txt \
   --output results/example1/embeddings.npz \
-  --embedding-type cls
+  --embedding-type cls \
+  --device cuda:0 --real-mode
 ```
 
 **Using MCP (in Claude Code):**
@@ -368,7 +373,8 @@ Use extract_rna_embeddings to process @examples/data/test_seqs.txt and save embe
 python scripts/secondary_structure_prediction.py \
   --input examples/data/ss_prediction/bpRNA-1m_testseqs.fasta \
   --output results/structures \
-  --dataset bpRNA-1m
+  --dataset bpRNA-1m \
+  --device cuda:0 --real-mode
 ```
 
 **Using MCP (in Claude Code):**

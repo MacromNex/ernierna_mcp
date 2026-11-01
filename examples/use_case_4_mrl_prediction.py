@@ -22,7 +22,9 @@ import subprocess
 import numpy as np
 
 # Add the repo source to path for imports
-sys.path.append(os.path.join(os.path.dirname(__file__), '../repo/ERNIE-RNA'))
+PROJECT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+REPO_DIR = os.path.join(PROJECT_DIR, 'repo', 'ERNIE-RNA')
+sys.path.append(REPO_DIR)
 
 
 def read_fasta(filepath):
@@ -91,6 +93,11 @@ def predict_mrl(input_file, output_dir='mrl_results', device='cpu',
     Returns:
         bool: Success status
     """
+    input_file = os.path.abspath(input_file)
+    output_dir = os.path.abspath(output_dir)
+    bert_path = os.path.abspath(bert_path)
+    model_path = os.path.abspath(model_path)
+    scaler_path = os.path.abspath(scaler_path)
     print(f"Predicting MRL for sequences in: {input_file}")
     print(f"Output directory: {output_dir}")
     print(f"Device: {device}")
@@ -108,7 +115,8 @@ def predict_mrl(input_file, output_dir='mrl_results', device='cpu',
     # Map device string for the original script
     # The original script expects an integer: GPU ID for GPU or presumably -1 or 0 for CPU
     if device == 'cpu':
-        device_arg = '0'  # Use 0 for CPU (needs to be tested)
+        print("Error: upstream MRL prediction requires a CUDA device; use --device cuda:0")
+        return False
     elif device.startswith('cuda:'):
         device_arg = device.split(':')[1]
     elif device == 'cuda':
@@ -117,7 +125,7 @@ def predict_mrl(input_file, output_dir='mrl_results', device='cpu',
         device_arg = '0'  # Default to 0
 
     # Construct command to run the original script
-    script_path = os.path.join(os.path.dirname(__file__), '../repo/ERNIE-RNA/predict_MRL.py')
+    script_path = os.path.join(REPO_DIR, 'predict_MRL.py')
 
     cmd = [
         'python', script_path,
@@ -133,7 +141,12 @@ def predict_mrl(input_file, output_dir='mrl_results', device='cpu',
 
     try:
         # Run the prediction
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        child_env = os.environ.copy()
+        child_env['PYTHONPATH'] = REPO_DIR
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, check=True,
+            cwd=REPO_DIR, env=child_env,
+        )
         print("MRL prediction completed successfully!")
 
         if result.stdout:
@@ -261,7 +274,7 @@ def main():
             for f in os.listdir(mrl_dir):
                 if f.endswith(('.fasta', '.fa', '.txt')):
                     print(f"  {os.path.join(mrl_dir, f)}")
-        return
+        return 1
 
     # Check if model files exist (warn if missing)
     model_files = [args.bert_path, args.model_path, args.scaler_path]
@@ -316,7 +329,7 @@ def main():
         print(f"Mock MRL prediction completed! Output files in: {args.output}")
         print(f"- CSV results: mrl_predictions.csv")
         print(f"- Detailed results: mrl_detailed_results.txt")
-        return
+        return 0
 
     # Run prediction
     success = predict_mrl(
@@ -337,7 +350,9 @@ def main():
         print(f"- Higher MRL values suggest higher ribosome loading and translation")
         print(f"- Results are normalized using the provided scaler")
         print(f"- This model is specifically designed for 5' UTR sequences")
+        return 0
+    return 1
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

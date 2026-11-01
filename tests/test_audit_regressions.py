@@ -657,9 +657,11 @@ def test_setup_scripts_have_fail_fast_and_real_assertions():
         '"${PYTHON:-$PYTHON}" scripts/', ""
     )
     quick_setup = (REPO_ROOT / "quick_setup.sh").read_text()
-    assert "fastmcp==2.14.7" in quick_setup
-    assert "loguru" in quick_setup
-    assert "numpy" in quick_setup
+    lock = (REPO_ROOT / "requirements.lock").read_text()
+    assert "requirements.lock" in quick_setup
+    assert "fastmcp==2.14.7" in lock
+    assert "loguru==" in lock
+    assert "numpy==" in lock
 
 
 def test_run_server_uses_legacy_python_for_real_models():
@@ -785,6 +787,67 @@ def test_real_cli_commands_match_upstream_argparse(tmp_path, monkeypatch):
     assert "--scaler_root" in mrl_cmd
     assert "--input_fasta" not in mrl_cmd and "--model_path" not in mrl_cmd
     assert mrl_cmd[mrl_cmd.index("--device") + 1] == "-1"
+
+
+def test_real_commands_resolve_relative_inputs(tmp_path, monkeypatch):
+    """P2-ERNIERNA-001: relative input paths survive the upstream cwd change."""
+    import subprocess
+
+    embedding = _script("rna_embedding_extraction")
+    ss = _script("secondary_structure_prediction")
+    closeness = _script("closeness_3d_prediction")
+    mrl = _script("mrl_prediction")
+    commands = []
+
+    def fake_run(cmd, **kwargs):
+        commands.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    for module, name in (
+        (embedding, "extract_embedding.py"),
+        (ss, "predict_ss_rna.py"),
+        (closeness, "predict_3d_clossness.py"),
+        (mrl, "predict_MRL.py"),
+    ):
+        monkeypatch.setattr(module, "get_repo_script_path", lambda n=name: tmp_path / n)
+
+    input_file = tmp_path / "seqs.fasta"
+    input_file.write_text(">seq\nACGU\n")
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    checkpoint_dir = tmp_path / "checkpoints"
+    checkpoint_dir.mkdir()
+    model = checkpoint_dir / "ERNIE-RNA_pretrain.pt"
+    model.write_bytes(b"x")
+    scaler = checkpoint_dir / "scaler.save"
+    scaler.write_bytes(b"x")
+
+    embedding.run_real_prediction(
+        Path("seqs.fasta"),
+        output_dir,
+        {"checkpoint_path": "checkpoints", "model_filename": model.name, "device": "cpu"},
+    )
+    ss.run_real_prediction(Path("seqs.fasta"), output_dir, "bpRNA-1m", "cpu")
+    closeness.run_real_prediction(Path("seqs.fasta"), output_dir, "cpu", False)
+    mrl.run_real_prediction(
+        Path("seqs.fasta"),
+        output_dir,
+        {
+            "bert_checkpoint": "checkpoints/ERNIE-RNA_pretrain.pt",
+            "mrl_model_checkpoint": "checkpoints/ERNIE-RNA_pretrain.pt",
+            "scaler_path": "checkpoints/scaler.save",
+            "device": "cpu",
+            "remap_checkpoint": False,
+        },
+    )
+
+    embedding_cmd, ss_cmd, closeness_cmd, mrl_cmd = commands
+    assert Path(embedding_cmd[embedding_cmd.index("--seqs_path") + 1]).is_absolute()
+    assert Path(ss_cmd[ss_cmd.index("--seqs_path") + 1]).is_absolute()
+    assert Path(closeness_cmd[closeness_cmd.index("--input_rna_file") + 1]).is_absolute()
+    assert Path(mrl_cmd[mrl_cmd.index("--data_roots") + 1]).is_absolute()
 
 
 def test_real_output_globs_match_upstream_filenames(tmp_path, monkeypatch):

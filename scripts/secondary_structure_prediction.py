@@ -130,7 +130,7 @@ def run_real_prediction(input_file: Path, output_dir: Path, dataset_name: str, d
     cmd = [
         model_python(), str(script_path),
         '--dataset_name', dataset_name,
-        '--seqs_path', str(input_file),
+        '--seqs_path', str(Path(input_file).expanduser().resolve()),
         '--save_path', str(output_dir),
         '--device', device_arg
     ]

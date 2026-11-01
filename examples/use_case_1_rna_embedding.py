@@ -158,37 +158,43 @@ def main():
                         help='Path to ERNIE-RNA checkpoint directory')
 
     args = parser.parse_args()
+    input_path = os.path.abspath(args.input)
+    output_path = os.path.abspath(args.output)
+    checkpoint_path = os.path.abspath(args.checkpoint)
 
     # Read input sequences
-    print(f"Reading RNA sequences from: {args.input}")
+    print(f"Reading RNA sequences from: {input_path}")
     try:
-        with open(args.input, 'r') as f:
+        with open(input_path, 'r') as f:
             sequences = [line.strip() for line in f if line.strip()]
         print(f"Loaded {len(sequences)} sequences")
     except FileNotFoundError:
-        print(f"Error: Input file {args.input} not found")
-        return
+        print(f"Error: Input file {input_path} not found")
+        return 1
 
     # Extract embeddings
-    results = extract_rna_embeddings(sequences, args.device, args.checkpoint)
+    results = extract_rna_embeddings(sequences, args.device, checkpoint_path)
+    if results is None:
+        print("Error: RNA embedding extraction failed")
+        return 1
 
-    if results is not None:
-        # Save results
-        print(f"Saving embeddings to: {args.output}")
-        np.savez(args.output, **results)
+    # Save results
+    print(f"Saving embeddings to: {output_path}")
+    np.savez(output_path, **results)
 
-        # Print summary
-        print("\n=== Embedding Summary ===")
-        print(f"CLS embeddings shape: {results['cls_embeddings'].shape}")
-        print(f"Token embeddings shape: {results['token_embeddings'].shape}")
-        if results['attention_maps'] is not None:
-            print(f"Attention maps shape: {results['attention_maps'].shape}")
+    # Print summary
+    print("\n=== Embedding Summary ===")
+    print(f"CLS embeddings shape: {results['cls_embeddings'].shape}")
+    print(f"Token embeddings shape: {results['token_embeddings'].shape}")
+    if results['attention_maps'] is not None:
+        print(f"Attention maps shape: {results['attention_maps'].shape}")
 
-        print(f"\nSequence details:")
-        for i, seq in enumerate(sequences):
-            print(f"  Sequence {i+1}: Length {len(seq)}")
-            print(f"    {seq[:50]}{'...' if len(seq) > 50 else ''}")
+    print(f"\nSequence details:")
+    for i, seq in enumerate(sequences):
+        print(f"  Sequence {i+1}: Length {len(seq)}")
+        print(f"    {seq[:50]}{'...' if len(seq) > 50 else ''}")
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())
