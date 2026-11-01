@@ -178,6 +178,22 @@ def test_public_3d_and_ss_tools_honor_requested_outputs(tmp_path):
     assert len(list(ss_dir.glob("*.ct"))) == 4
 
 
+def test_public_embedding_tool_returns_json_serializable_metadata(tmp_path):
+    """Embedding artifacts stay in NPZ; the MCP response stays JSON-safe."""
+    server = _server()
+    output = tmp_path / "embeddings.npz"
+    result = server.mcp._tool_manager._tools["extract_rna_embeddings"].fn(
+        input_file=str(REPO_ROOT / "examples/data/test_seqs.txt"),
+        output_file=str(output),
+        mock_mode=True,
+    )
+
+    assert result["status"] == "success"
+    assert output.is_file()
+    assert np.load(output).files
+    json.dumps(result, allow_nan=False)
+
+
 def test_public_3d_and_ss_real_mode_fails_closed(tmp_path):
     """BUG-ERNIERNA-001: 3D/SS never silently return mock in real mode."""
     server = _server()

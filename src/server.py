@@ -43,6 +43,30 @@ def _merge_script_config(config=None, **overrides):
     return merged
 
 
+def _embedding_response(result):
+    """Replace large ndarray values with metadata safe for the MCP transport."""
+    response = dict(result)
+    script_result = response.get("result")
+    if not isinstance(script_result, dict):
+        return response
+
+    compact_result = dict(script_result)
+    artifacts = {}
+    for key, value in script_result.items():
+        if hasattr(value, "shape") and hasattr(value, "dtype"):
+            artifacts[key] = {
+                "shape": [int(dimension) for dimension in value.shape],
+                "dtype": str(value.dtype),
+                "format": "npz",
+                "path": response.get("output_file"),
+            }
+            compact_result.pop(key)
+
+    compact_result["artifacts"] = artifacts
+    response["result"] = compact_result
+    return response
+
+
 def _call_sync_tool(fn, *, input_file, output_file=None, output_dir=None,
                     config_file=None, mock_mode=None, **kwargs):
     """Invoke a script function with its real API, not the MCP-facing names."""
@@ -212,7 +236,7 @@ def extract_rna_embeddings(
             mock_mode=mock_mode,
         )
 
-        return {"status": "success", **result}
+        return {"status": "success", **_embedding_response(result)}
 
     except FileNotFoundError as e:
         return {"status": "error", "error": f"File not found: {e}"}

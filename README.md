@@ -174,14 +174,7 @@ python scripts/mrl_prediction.py \
 
 ## MCP Server Installation
 
-### Option 1: Using fastmcp (Recommended)
-
-```bash
-# Install MCP server for Claude Code
-fastmcp install src/server.py --name ERNIE-RNA
-```
-
-### Option 2: Manual Installation for Claude Code
+### Option 1: Manual Installation for Claude Code (Recommended)
 
 ```bash
 # Add MCP server to Claude Code
@@ -189,6 +182,17 @@ claude mcp add ERNIE-RNA -- $(pwd)/run_server.sh
 
 # Verify installation
 claude mcp list
+```
+
+### Option 2: Using fastmcp
+
+The FastMCP Claude installer requires `uv` on `PATH`.
+
+```bash
+fastmcp install claude-code src/server.py --name ERNIE-RNA \
+  --project "$(pwd)" \
+  --with-requirements requirements.txt \
+  --env "PYTHONPATH=$(pwd)"
 ```
 
 ### Option 3: Configure in settings.json
@@ -199,7 +203,7 @@ Add to `~/.claude/settings.json`:
 {
   "mcpServers": {
     "ERNIE-RNA": {
-      "command": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/ernierna_mcp/run_server.sh"
+      "command": "/path/to/ernierna_mcp/run_server.sh"
     }
   }
 }
@@ -270,7 +274,7 @@ Add to `~/.gemini/settings.json`:
 {
   "mcpServers": {
     "ERNIE-RNA": {
-      "command": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/ernierna_mcp/run_server.sh"
+      "command": "/path/to/ernierna_mcp/run_server.sh"
     }
   }
 }
@@ -394,7 +398,8 @@ Run predict_secondary_structure on @examples/data/ss_prediction/bpRNA-1m_testseq
 **Using Script:**
 ```bash
 for f in examples/data/ss_prediction/*.fasta; do
-  python scripts/secondary_structure_prediction.py --input "$f" --output results/batch/
+  python scripts/secondary_structure_prediction.py \
+    --input "$f" --output results/batch/ --device cuda:0 --real-mode
 done
 ```
 
@@ -550,10 +555,10 @@ bash test_scripts.sh
 ```bash
 # Run MCP server in development mode
 mamba activate ./env
-python src/server.py
+PYTHONPATH="$(pwd)" python src/server.py
 
 # Or use FastMCP dev mode
-fastmcp dev src/server.py
+PYTHONPATH="$(pwd)" fastmcp dev src/server.py
 ```
 
 ### Checking Installation
