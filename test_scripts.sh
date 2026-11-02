@@ -50,15 +50,15 @@ echo "4️⃣ Testing MRL Prediction..."
     --mock-mode
 
 echo ""
-echo "✅ All tests completed!"
-echo "Check results in: results/script_tests/"
-echo ""
 echo "📊 Output Summary:"
 ls -la results/script_tests/
-echo ""
-echo "🎯 Scripts are ready for MCP wrapping!"
 
 test -f results/script_tests/test_embeddings.npz
 test -f results/script_tests/structures/test_seq_1_finetune_prediction.ct
 test -f results/script_tests/3d_closeness/sequence_1_3d_closeness.npy
 test -f results/script_tests/mrl_prediction/mrl_predictions.csv
+
+echo ""
+echo "✅ All tests completed and output assertions passed!"
+echo "Check results in: results/script_tests/"
+echo "🎯 Scripts are ready for MCP wrapping!"

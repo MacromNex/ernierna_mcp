@@ -7,6 +7,19 @@ cd "$(dirname "$0")"
 
 echo "Setting up ERNIE-RNA MCP..."
 
+FETCH_CHECKPOINTS=0
+if [ "$#" -gt 1 ]; then
+    echo "Usage: bash quick_setup.sh [--with-checkpoints]" >&2
+    exit 2
+fi
+if [ "$#" -eq 1 ]; then
+    if [ "$1" != "--with-checkpoints" ]; then
+        echo "Unknown option: $1" >&2
+        exit 2
+    fi
+    FETCH_CHECKPOINTS=1
+fi
+
 # Create conda/mamba environment with Python 3.10
 (command -v mamba >/dev/null 2>&1 && mamba create -p ./env python=3.10 -y) || \
 (command -v conda >/dev/null 2>&1 && conda create -p ./env python=3.10 -y) || \
@@ -19,14 +32,29 @@ if [ ! -f ./requirements.lock ]; then
 fi
 ./env/bin/pip install -r ./requirements.lock
 
+# Materialize the pinned upstream checkout when the ignored runtime symlink is absent.
+if [ ! -f repo/ERNIE-RNA/environment.yml ]; then
+    if ! python3 scripts/bootstrap_assets.py upstream; then
+        echo "Warning: could not bootstrap the pinned upstream repository."
+    fi
+fi
+
+if [ "$FETCH_CHECKPOINTS" = "1" ]; then
+    ./env/bin/python scripts/bootstrap_assets.py checkpoints --core
+fi
+
 # The real model path needs torch and the upstream fairseq environment.
 if [ ! -x ./env_py39/bin/python ]; then
-    if command -v mamba >/dev/null 2>&1; then
-        mamba env create -f repo/ERNIE-RNA/environment.yml -p ./env_py39 -y
-    elif command -v conda >/dev/null 2>&1; then
-        conda env create -f repo/ERNIE-RNA/environment.yml -p ./env_py39 -y
+    if [ -f repo/ERNIE-RNA/environment.yml ] && command -v mamba >/dev/null 2>&1; then
+        if ! mamba env create -f repo/ERNIE-RNA/environment.yml -p ./env_py39 -y; then
+            echo "Warning: mamba could not create ./env_py39; continuing in mock-only mode."
+        fi
+    elif [ -f repo/ERNIE-RNA/environment.yml ] && command -v conda >/dev/null 2>&1; then
+        if ! conda env create -f repo/ERNIE-RNA/environment.yml -p ./env_py39 -y; then
+            echo "Warning: conda could not create ./env_py39; continuing in mock-only mode."
+        fi
     else
-        echo "Warning: mamba/conda not found; ./env_py39 was not created."
+        echo "Warning: upstream environment or mamba/conda unavailable; ./env_py39 was not created."
     fi
 fi
 

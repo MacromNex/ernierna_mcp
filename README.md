@@ -66,19 +66,28 @@ The easiest way to set up the environment is using the provided setup script:
 
 ```bash
 cd ernierna_mcp
+
+# Choose one:
 bash quick_setup.sh
+
+# Or download the five core model checkpoints during setup (~2 GB)
+bash quick_setup.sh --with-checkpoints
 ```
 
 This creates the Python 3.10 MCP control environment. When mamba or conda is
 available, it also creates `./env_py39` for real-model inference. If neither is
 available, mock mode works but real-model calls require the legacy environment
-described under Manual Installation.
+described under Manual Installation. Missing ignored assets are bootstrapped
+from the pinned upstream repository through `scripts/bootstrap_assets.py`.
 
 ### Manual Installation (Alternative)
 
 If you prefer manual installation:
 
 ```bash
+# Materialize the pinned upstream repository if it is not present
+python3 scripts/bootstrap_assets.py upstream
+
 # Create main MCP environment
 mamba create -p ./env python=3.10 -y
 mamba activate ./env
@@ -88,6 +97,13 @@ mamba env create -f repo/ERNIE-RNA/environment.yml -p ./env_py39 -y
 
 # Install MCP dependencies
 pip install -r requirements.lock
+
+# Optional: download and verify core model checkpoints
+python scripts/bootstrap_assets.py checkpoints --core
+
+# Offline mirror alternative
+python scripts/bootstrap_assets.py checkpoints --core \
+  --source-dir /path/to/checkpoint-downloads
 ```
 
 ---
@@ -95,6 +111,15 @@ pip install -r requirements.lock
 ## Local Usage (Scripts)
 
 You can use the scripts directly without MCP for local processing.
+
+For real-mode commands, keep the control environment active but point model
+subprocesses at the legacy interpreter:
+
+```bash
+mamba activate ./env
+export ERNIERNA_MODEL_PYTHON="$(pwd)/env_py39/bin/python"
+export ERNIERNA_JOB_PYTHON="$ERNIERNA_MODEL_PYTHON"
+```
 
 ### Available Scripts
 
@@ -182,10 +207,7 @@ python scripts/mrl_prediction.py \
 
 ```bash
 # Add MCP server to Claude Code
-claude mcp add ERNIE-RNA \
-  -e ERNIERNA_MODEL_PYTHON="$(pwd)/env_py39/bin/python" \
-  -e ERNIERNA_JOB_PYTHON="$(pwd)/env_py39/bin/python" \
-  -- "$(pwd)/run_server.sh"
+claude mcp add ERNIE-RNA -- "$(pwd)/run_server.sh"
 
 # Verify installation
 claude mcp list
@@ -199,9 +221,11 @@ The FastMCP Claude installer requires `uv` on `PATH`.
 fastmcp install claude-code src/server.py --name ERNIE-RNA \
   --python 3.10 \
   --with-requirements requirements.lock \
-  --env "PYTHONPATH=$(pwd)" \
-  --env "ERNIERNA_MODEL_PYTHON=$(pwd)/env_py39/bin/python" \
-  --env "ERNIERNA_JOB_PYTHON=$(pwd)/env_py39/bin/python"
+  --env "PYTHONPATH=$(pwd)"
+
+# Append these two options only after env_py39 has been created:
+#   --env "ERNIERNA_MODEL_PYTHON=$(pwd)/env_py39/bin/python" \
+#   --env "ERNIERNA_JOB_PYTHON=$(pwd)/env_py39/bin/python"
 ```
 
 ### Option 3: Configure in settings.json
@@ -376,8 +400,11 @@ Use extract_rna_embeddings to process @examples/data/test_seqs.txt and save embe
 ```
 
 **Expected Output:**
-- CLS token embeddings (768-dimensional vectors for each sequence)
-- Token-level embeddings and attention maps (if requested)
+- `cls`: `(num_sequences, 768)`
+- `sequence`: `(num_sequences, max_length + 2, 768)`
+- `attention`: `(num_sequences, 12, max_length + 2, max_length + 2)`
+- Real inference uses the final transformer layer; mock and real modes share
+  these ranks and `float32` arrays.
 - NPZ archive with embeddings and sequence metadata
 
 ### Example 2: Secondary Structure Prediction
@@ -505,10 +532,7 @@ claude mcp list
 
 # Re-add if needed
 claude mcp remove ERNIE-RNA
-claude mcp add ERNIE-RNA \
-  -e ERNIERNA_MODEL_PYTHON="$(pwd)/env_py39/bin/python" \
-  -e ERNIERNA_JOB_PYTHON="$(pwd)/env_py39/bin/python" \
-  -- "$(pwd)/run_server.sh"
+claude mcp add ERNIE-RNA -- "$(pwd)/run_server.sh"
 ```
 
 **Problem:** Tools not working
@@ -539,8 +563,8 @@ Use get_job_log with job_id "<job_id>" and tail 100 to see error details
 ### Mock Mode vs Real Mode
 
 **Problem:** Want to use real models instead of mock mode
-1. Download ERNIE-RNA models (see original repository)
-2. Place models in `./checkpoint/` directory
+1. Run `python scripts/bootstrap_assets.py checkpoints --core` (or `--all`)
+2. The script verifies SHA-256 and installs models in `./checkpoint/`
 3. Set `mock_mode: false` in tool calls or config files
 
 **Problem:** Models not found

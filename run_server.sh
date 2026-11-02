@@ -8,6 +8,14 @@ export PYTHONPATH="$DIR:$PYTHONPATH"
 cd "$DIR"
 
 # Real-model scripts run in the legacy Python 3.9 environment when available.
+if [ -n "${ERNIERNA_MODEL_PYTHON:-}" ] && [ ! -x "$ERNIERNA_MODEL_PYTHON" ]; then
+    echo "Warning: ignoring missing ERNIERNA_MODEL_PYTHON=$ERNIERNA_MODEL_PYTHON" >&2
+    unset ERNIERNA_MODEL_PYTHON
+fi
+if [ -n "${ERNIERNA_JOB_PYTHON:-}" ] && [ ! -x "$ERNIERNA_JOB_PYTHON" ]; then
+    echo "Warning: ignoring missing ERNIERNA_JOB_PYTHON=$ERNIERNA_JOB_PYTHON" >&2
+    unset ERNIERNA_JOB_PYTHON
+fi
 if [ -z "${ERNIERNA_MODEL_PYTHON:-}" ] && [ -x "$DIR/env_py39/bin/python" ]; then
     export ERNIERNA_MODEL_PYTHON="$DIR/env_py39/bin/python"
 fi

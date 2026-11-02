@@ -20,7 +20,7 @@
 **Inputs:**
 | Name | Type | Description | Parameter |
 |------|------|-------------|----------|
-| input_file | file | Text file with RNA sequences (one per line) | --input, -i |
+| input_file | file | Text or FASTA file with RNA sequences | --input, -i |
 | checkpoint | path | Path to ERNIE-RNA checkpoint directory | --checkpoint |
 | device | string | Computing device (cpu/cuda:0) | --device |
 

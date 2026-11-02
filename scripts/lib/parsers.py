@@ -63,9 +63,14 @@ def parse_sequences(file_path: Union[str, Path]) -> List[Tuple[str, str]]:
     if file_path.suffix.lower() in ['.fasta', '.fa', '.fas']:
         return read_fasta(file_path)
 
-    # Check content
+    # Check the first meaningful line so comments/blank lines do not hide FASTA.
     with open(file_path, 'r') as f:
-        first_line = f.readline().strip()
+        first_line = ""
+        for line in f:
+            stripped = line.strip()
+            if stripped and not stripped.startswith('#'):
+                first_line = stripped
+                break
 
     if first_line.startswith('>'):
         return read_fasta(file_path)

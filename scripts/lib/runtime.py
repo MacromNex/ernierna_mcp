@@ -8,7 +8,10 @@ from typing import Dict, Union
 
 def model_python() -> str:
     """Return the interpreter that has the legacy model dependencies."""
-    return os.environ.get("ERNIERNA_MODEL_PYTHON") or sys.executable
+    configured = os.environ.get("ERNIERNA_MODEL_PYTHON")
+    if configured and Path(configured).is_file() and os.access(configured, os.X_OK):
+        return configured
+    return sys.executable
 
 
 def upstream_env(script_path: Union[str, Path]) -> Dict[str, str]:

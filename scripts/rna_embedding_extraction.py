@@ -20,6 +20,7 @@ import argparse
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List, Tuple
 
@@ -45,6 +46,9 @@ DEFAULT_CONFIG = {
     "checkpoint_path": "./checkpoint/ERNIE-RNA_checkpoint/",
     "model_filename": "ERNIE-RNA_pretrain.pt",
     "device": "cpu",
+    "layer_idx_emb": 11,
+    "layer_idx_attn": 11,
+    "head_idx_attn": 12,
     "use_mock_mode": True  # Default to mock when models not available
 }
 
@@ -164,26 +168,82 @@ def run_real_prediction(
 
     device = config.get("device", "cpu")
     script_path = get_repo_script_path()
-    cmd = [
-        model_python(),
-        str(script_path),
-        "--seqs_path", str(Path(input_file).expanduser().resolve()),
-        "--save_path", str(output_dir) + os.sep,
-        "--ernie_rna_pretrained_checkpoint", str(model_path.resolve()),
-        "--device", "0" if str(device).startswith("cuda") else "-1",
-    ]
-    print(f"Running command: {' '.join(cmd)}")
-    result = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        check=True,
-        cwd=str(script_path.parent),
-        env=upstream_env(script_path),
+    normalized_input = tempfile.NamedTemporaryFile(
+        mode="w",
+        suffix=".txt",
+        prefix="ernierna_embedding_",
+        delete=False,
     )
+    try:
+        normalized_input.write("\n".join(load_sequences(input_file)))
+        normalized_input.write("\n")
+        normalized_input.close()
+        cmd = [
+            model_python(),
+            str(script_path),
+            "--seqs_path", normalized_input.name,
+            "--save_path", str(output_dir) + os.sep,
+            "--ernie_rna_pretrained_checkpoint", str(model_path.resolve()),
+            "--device", "0" if str(device).startswith("cuda") else "-1",
+            "--layer_idx_emb", str(config.get("layer_idx_emb", 11)),
+            "--layer_idx_attn", str(config.get("layer_idx_attn", 11)),
+            "--head_idx_attn", str(config.get("head_idx_attn", 12)),
+        ]
+        print(f"Running command: {' '.join(cmd)}")
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=str(script_path.parent),
+            env=upstream_env(script_path),
+        )
+    finally:
+        Path(normalized_input.name).unlink(missing_ok=True)
     if result.stdout:
         print(result.stdout)
     return True
+
+
+def normalize_real_embeddings(
+    cls_embeddings: np.ndarray,
+    token_embeddings: np.ndarray,
+    attention_maps: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Normalize upstream all-layer outputs to the public mock-compatible ranks."""
+    cls_embeddings = np.asarray(cls_embeddings)
+    if cls_embeddings.ndim == 3:
+        cls_embeddings = cls_embeddings[:, -1, :]
+    if cls_embeddings.ndim != 2:
+        raise ValueError(f"Unexpected CLS embedding shape: {cls_embeddings.shape}")
+
+    token_embeddings = np.asarray(token_embeddings)
+    if token_embeddings.ndim == 4:
+        token_embeddings = token_embeddings[:, -1, :, :]
+    if token_embeddings.ndim != 3:
+        raise ValueError(f"Unexpected token embedding shape: {token_embeddings.shape}")
+
+    attention_maps = np.asarray(attention_maps)
+    if attention_maps.ndim == 5:
+        attention_maps = attention_maps[:, -1, :, :, :]
+    if attention_maps.ndim == 4 and attention_maps.shape[1] != 12:
+        layer_count, remainder = divmod(attention_maps.shape[1], 12)
+        if remainder or layer_count == 0:
+            raise ValueError(f"Unexpected attention map shape: {attention_maps.shape}")
+        attention_maps = attention_maps.reshape(
+            attention_maps.shape[0],
+            layer_count,
+            12,
+            attention_maps.shape[2],
+            attention_maps.shape[3],
+        )[:, -1, :, :, :]
+    if attention_maps.ndim != 4 or attention_maps.shape[1] != 12:
+        raise ValueError(f"Unexpected attention map shape: {attention_maps.shape}")
+
+    return tuple(
+        array.astype(np.float32, copy=False)
+        for array in (cls_embeddings, token_embeddings, attention_maps)
+    )
 
 # ==============================================================================
 # Core Function (main logic extracted from use case)
@@ -277,6 +337,11 @@ def run_rna_embedding_extraction(
             cls_embeddings = np.load(real_output_dir / "cls_embedding.npy")
             token_embeddings = np.load(real_output_dir / "all_embedding.npy")
             attention_maps = np.load(real_output_dir / "attnmap.npy")
+            cls_embeddings, token_embeddings, attention_maps = normalize_real_embeddings(
+                cls_embeddings,
+                token_embeddings,
+                attention_maps,
+            )
             result = {
                 'cls_embeddings': cls_embeddings,
                 'token_embeddings': token_embeddings,
@@ -326,6 +391,11 @@ def main():
                        help='Computing device (cpu or cuda:0)')
     parser.add_argument('--checkpoint',
                        help='Path to ERNIE-RNA checkpoint directory')
+    parser.add_argument(
+        '--embedding-type',
+        choices=('cls', 'sequence', 'attention'),
+        help='Embedding representation to persist',
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--mock-mode', action='store_true',
                       help='Force mock mode (useful for testing)')
@@ -345,6 +415,8 @@ def main():
         overrides['device'] = args.device
     if args.checkpoint:
         overrides['checkpoint_path'] = args.checkpoint
+    if args.embedding_type:
+        overrides['embedding_type'] = args.embedding_type
     if args.mock_mode:
         overrides['use_mock_mode'] = True
     if args.real_mode:

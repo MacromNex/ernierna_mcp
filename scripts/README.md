@@ -69,7 +69,7 @@ python scripts/rna_embedding_extraction.py --input examples/data/test_seqs.txt -
 **Purpose**: Extract CLS embeddings, token embeddings, and attention maps from RNA sequences using ERNIE-RNA.
 
 **Inputs**:
-- Text file with RNA sequences (one per line)
+- Text or FASTA file with RNA sequences
 - Optional: Custom configuration
 
 **Outputs**:

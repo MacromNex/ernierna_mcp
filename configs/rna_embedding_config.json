@@ -13,7 +13,10 @@
   "processing": {
     "device": "cpu",
     "use_mock_mode": false,
-    "batch_size": 1
+    "batch_size": 1,
+    "layer_idx_emb": 11,
+    "layer_idx_attn": 11,
+    "head_idx_attn": 12
   },
 
   "output": {

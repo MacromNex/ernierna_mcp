@@ -98,12 +98,17 @@ class JobManager:
     def _start_job(self, job_id: str, script_path: str, args: Dict, job_dir: Path, batch_inputs: List[str] = None):
         """Start job execution in background thread."""
         def run_job():
-            metadata = self._load_metadata(job_id)
-            if not metadata or metadata.get("status") == JobStatus.CANCELLED.value:
-                return
-            metadata["status"] = JobStatus.RUNNING.value
-            metadata["started_at"] = datetime.now().isoformat()
-            self._save_metadata(job_id, metadata)
+            with self._job_lock(job_id):
+                metadata = self._load_metadata(job_id)
+                if (
+                    not metadata
+                    or metadata.get("status") in _TERMINAL_STATUSES
+                    or self._is_cancelled(job_id)
+                ):
+                    return
+                metadata["status"] = JobStatus.RUNNING.value
+                metadata["started_at"] = datetime.now().isoformat()
+                self._save_metadata(job_id, metadata)
 
             try:
                 if batch_inputs:
@@ -135,14 +140,17 @@ class JobManager:
         cmd = self._build_command(script_path, args, output_dir / f"result_{job_id}")
         log_file = job_dir / "job.log"
         with open(log_file, 'w') as log:
-            process = subprocess.Popen(
-                cmd,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                cwd=str(Path(script_path).parent),
-                preexec_fn=os.setsid  # Create new process group for easier cleanup
-            )
-            self._running_jobs[job_id] = process
+            with self._job_lock(job_id):
+                if self._is_cancelled(job_id):
+                    return
+                process = subprocess.Popen(
+                    cmd,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    cwd=str(Path(script_path).parent),
+                    preexec_fn=os.setsid  # Create new process group for easier cleanup
+                )
+                self._running_jobs[job_id] = process
             returncode = process.wait()
 
         if returncode != 0:
@@ -157,12 +165,12 @@ class JobManager:
             if self._is_cancelled(job_id):
                 break
             # Update progress
-            metadata = self._load_metadata(job_id)
-            if not metadata or metadata.get("status") == JobStatus.CANCELLED.value:
-                break
-            metadata["progress"]["current"] = i
-            self._save_metadata(job_id, metadata)
-
+            with self._job_lock(job_id):
+                metadata = self._load_metadata(job_id)
+                if not metadata or metadata.get("status") in _TERMINAL_STATUSES:
+                    break
+                metadata["progress"]["current"] = i
+                self._save_metadata(job_id, metadata)
             # Build command for this input
             output_root = Path(args.get("output_dir")) if args.get("output_dir") else output_dir
             suffix = ".npz" if Path(script_path).name == "rna_embedding_extraction.py" else ""
@@ -180,14 +188,17 @@ class JobManager:
             # Run script for this input
             log_file = job_dir / f"job_{i:03d}.log"
             with open(log_file, 'w') as log:
-                process = subprocess.Popen(
-                    cmd,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    cwd=str(Path(script_path).parent),
-                    preexec_fn=os.setsid
-                )
-                self._running_jobs[f"{job_id}_{i}"] = process
+                with self._job_lock(job_id):
+                    if self._is_cancelled(job_id):
+                        break
+                    process = subprocess.Popen(
+                        cmd,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        cwd=str(Path(script_path).parent),
+                        preexec_fn=os.setsid
+                    )
+                    self._running_jobs[f"{job_id}_{i}"] = process
                 returncode = process.wait()
                 self._running_jobs.pop(f"{job_id}_{i}", None)
 
@@ -208,10 +219,13 @@ class JobManager:
                 })
 
         # Update final progress, unless cancellation is terminal.
-        metadata = self._load_metadata(job_id)
-        if metadata and metadata.get("status") != JobStatus.CANCELLED.value:
-            metadata["progress"]["current"] = len([r for r in results if r["status"] in {"success", "failed"}])
-            self._save_metadata(job_id, metadata)
+        with self._job_lock(job_id):
+            metadata = self._load_metadata(job_id)
+            if metadata and metadata.get("status") not in _TERMINAL_STATUSES:
+                metadata["progress"]["current"] = len(
+                    [r for r in results if r["status"] in {"success", "failed"}]
+                )
+                self._save_metadata(job_id, metadata)
 
         # Save batch summary
         batch_summary = output_dir / "batch_summary.json"
@@ -326,14 +340,15 @@ class JobManager:
 
     def cancel_job(self, job_id: str) -> Dict[str, Any]:
         """Cancel a running job."""
-        metadata = self._load_metadata(job_id)
-        if not metadata:
-            return {"status": "error", "error": f"Job {job_id} not found"}
-        if metadata.get("status") in _TERMINAL_STATUSES:
-            return {"status": "error", "error": f"Job {job_id} already {metadata.get('status')}"}
-        event = self._cancel_events.get(job_id)
-        if event is not None:
-            event.set()
+        with self._job_lock(job_id):
+            metadata = self._load_metadata(job_id)
+            if not metadata:
+                return {"status": "error", "error": f"Job {job_id} not found"}
+            if metadata.get("status") in _TERMINAL_STATUSES:
+                return {"status": "error", "error": f"Job {job_id} already {metadata.get('status')}"}
+            event = self._cancel_events.get(job_id)
+            if event is not None:
+                event.set()
 
         # Cancel main job process
         if job_id in self._running_jobs:
@@ -422,7 +437,14 @@ class JobManager:
                        input_file: Optional[str] = None) -> List[str]:
         """Build a command using only options declared by the target script."""
         script_path = str(Path(script_path).resolve())
-        python = os.environ.get("ERNIERNA_JOB_PYTHON") or sys.executable
+        configured_python = os.environ.get("ERNIERNA_JOB_PYTHON")
+        python = (
+            configured_python
+            if configured_python
+            and Path(configured_python).is_file()
+            and os.access(configured_python, os.X_OK)
+            else sys.executable
+        )
         cmd = [python, script_path]
         if input_file is not None:
             cmd.extend(["--input", str(input_file)])

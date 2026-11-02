@@ -6,7 +6,10 @@ import csv
 import importlib
 import json
 import os
+import shutil
 import sys
+import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -443,6 +446,16 @@ def test_script_parsers_reject_invalid_rna_and_duplicate_names(tmp_path):
         load_sequences(invalid)
 
 
+def test_parse_sequences_detects_fasta_after_leading_comment(tmp_path):
+    """FASTA detection ignores leading empty/comment lines."""
+    from scripts.lib.parsers import parse_sequences
+
+    fixture = tmp_path / "sequences.data"
+    fixture.write_text("# generated fixture\n\n>first\nACGU\n>second\nGGCC\n")
+
+    assert [sequence for _, sequence in parse_sequences(fixture)] == ["ACGU", "GGCC"]
+
+
 def test_batch_embedding_output_is_an_npz_file(tmp_path):
     """BUG-ERNIERNA-002: embedding output is a file path, not a directory."""
     from src.jobs.manager import JobManager
@@ -477,6 +490,62 @@ def test_public_embedding_tool_accepts_fasta_records(tmp_path):
         assert archive["sequence_lengths"].tolist() == [248, 212]
 
 
+def test_real_embedding_uses_normalized_text_and_explicit_layer_contract(
+    tmp_path, monkeypatch
+):
+    """Real embedding upstream receives header-free text and stable layer args."""
+    embedding = _script("rna_embedding_extraction")
+    input_file = tmp_path / "seqs.fasta"
+    input_file.write_text(">first\nACGU\n>second\nGGCC\n")
+    checkpoint_dir = tmp_path / "checkpoints"
+    checkpoint_dir.mkdir()
+    model = checkpoint_dir / "ERNIE-RNA_pretrain.pt"
+    model.write_bytes(b"x")
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        upstream_input = Path(cmd[cmd.index("--seqs_path") + 1])
+        seen["input"] = upstream_input.read_text()
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        embedding, "get_repo_script_path", lambda: tmp_path / "extract_embedding.py"
+    )
+
+    assert embedding.run_real_prediction(
+        input_file,
+        output_dir,
+        {
+            "checkpoint_path": str(checkpoint_dir),
+            "model_filename": model.name,
+            "device": "cpu",
+        },
+    )
+    assert seen["input"] == "ACGU\nGGCC\n"
+    cmd = seen["cmd"]
+    assert cmd[cmd.index("--layer_idx_emb") + 1] == "11"
+    assert cmd[cmd.index("--layer_idx_attn") + 1] == "11"
+    assert cmd[cmd.index("--head_idx_attn") + 1] == "12"
+
+
+def test_real_embedding_arrays_match_mock_shape_contract():
+    """Real arrays normalize to the documented CLS/sequence/attention ranks."""
+    embedding = _script("rna_embedding_extraction")
+    cls_embeddings, token_embeddings, attention_maps = embedding.normalize_real_embeddings(
+        np.ones((2, 12, 768)),
+        np.ones((2, 12, 6, 768)),
+        np.ones((2, 156, 6, 6)),
+    )
+    assert cls_embeddings.shape == (2, 768)
+    assert token_embeddings.shape == (2, 6, 768)
+    assert attention_maps.shape == (2, 12, 6, 6)
+    assert cls_embeddings.dtype == np.float32
+
+
 def test_embedding_type_is_validated_and_selected(tmp_path):
     """BUG-ERNIERNA-001: embedding_type changes the persisted representation."""
     embedding = _script("rna_embedding_extraction")
@@ -495,6 +564,33 @@ def test_embedding_type_is_validated_and_selected(tmp_path):
             {"cls_embeddings": np.zeros(1), "sequence_lengths": [], "sequences": []},
             "invalid",
         )
+
+
+def test_embedding_cli_accepts_documented_embedding_type(tmp_path):
+    """The documented `--embedding-type` option reaches script selection."""
+    output = tmp_path / "attention.npz"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "rna_embedding_extraction.py"),
+            "--input",
+            str(REPO_ROOT / "examples/data/test_seqs.txt"),
+            "--output",
+            str(output),
+            "--embedding-type",
+            "attention",
+            "--mock-mode",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(SCRIPTS_DIR)},
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    with np.load(output) as archive:
+        assert "attention_maps" in archive.files
+        assert "cls_embeddings" not in archive.files
 
 
 def test_real_mode_with_missing_models_never_falls_back_to_mock(tmp_path):
@@ -655,6 +751,100 @@ def test_completed_single_job_reports_full_progress(tmp_path):
     assert status["progress"] == {"current": 1, "total": 1}
 
 
+def test_cancelled_status_survives_progress_save_race(tmp_path, monkeypatch):
+    """Cancellation cannot be overwritten by a stale batch-progress save."""
+    from src.jobs.manager import JobManager
+
+    class RaceManager(JobManager):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.paused = threading.Event()
+            self.resume = threading.Event()
+            self.armed = True
+
+        def _save_metadata(self, job_id, metadata):
+            if (
+                self.armed
+                and metadata.get("status") == "running"
+                and metadata.get("progress", {}).get("current") == 1
+            ):
+                self.armed = False
+                self.paused.set()
+                self.resume.wait(timeout=5)
+            return super()._save_metadata(job_id, metadata)
+
+    script = tmp_path / "fast.py"
+    script.write_text(
+        "import argparse, pathlib, time\n"
+        "p=argparse.ArgumentParser(); p.add_argument('--input'); p.add_argument('--output')\n"
+        "a=p.parse_args(); time.sleep(0.1); pathlib.Path(a.output).write_text('ok')\n"
+    )
+    manager = RaceManager(tmp_path / "jobs")
+    monkeypatch.setenv("ERNIERNA_JOB_PYTHON", sys.executable)
+    submitted = manager.submit_job(
+        script_path=str(script),
+        args={"output": str(tmp_path / "output")},
+        batch_inputs=[str(tmp_path / "one.txt"), str(tmp_path / "two.txt")],
+    )
+    job_id = submitted["job_id"]
+    assert manager.paused.wait(timeout=5)
+
+    cancel_result = {}
+
+    def cancel():
+        cancel_result.update(manager.cancel_job(job_id))
+
+    cancel_thread = threading.Thread(target=cancel)
+    cancel_thread.start()
+    manager.resume.set()
+    cancel_thread.join(timeout=5)
+
+    assert cancel_result.get("status") == "success"
+    assert manager.get_job_status(job_id)["status"] == "cancelled"
+
+
+def test_job_manager_ignores_missing_python_override(tmp_path, monkeypatch):
+    """A stale legacy interpreter variable must not break mock async jobs."""
+    from src.jobs.manager import JobManager
+
+    manager = JobManager(tmp_path / "jobs")
+    monkeypatch.setenv("ERNIERNA_JOB_PYTHON", str(tmp_path / "missing" / "python"))
+    cmd = manager._build_command(
+        str(tmp_path / "script.py"),
+        {"mock_mode": True},
+        tmp_path / "out.npz",
+    )
+    assert cmd[0] == sys.executable
+
+
+def test_run_server_discards_missing_legacy_interpreter(tmp_path):
+    """run_server.sh must not export nonexistent legacy interpreter paths."""
+    root = tmp_path / "project"
+    (root / "env" / "bin").mkdir(parents=True)
+    shutil.copy(REPO_ROOT / "run_server.sh", root / "run_server.sh")
+    capture = tmp_path / "capture.txt"
+    fake_python = root / "env" / "bin" / "python"
+    fake_python.write_text(
+        "#!/bin/bash\n"
+        "printf '%s|%s\\n' \"${ERNIERNA_MODEL_PYTHON-unset}\" "
+        "\"${ERNIERNA_JOB_PYTHON-unset}\" > \"$ERNIERNA_TEST_CAPTURE\"\n"
+    )
+    fake_python.chmod(0o755)
+    proc = subprocess.run(
+        ["bash", str(root / "run_server.sh")],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "ERNIERNA_MODEL_PYTHON": str(tmp_path / "missing" / "model-python"),
+            "ERNIERNA_JOB_PYTHON": str(tmp_path / "missing" / "job-python"),
+            "ERNIERNA_TEST_CAPTURE": str(capture),
+        },
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert capture.read_text().strip() == "unset|unset"
+
+
 def test_cancel_running_batch_stops_following_items(tmp_path, monkeypatch):
     """BUG-ERNIERNA-004: a running batch does not start later inputs after cancel."""
     from src.jobs.manager import JobManager
@@ -771,6 +961,190 @@ def test_setup_scripts_have_fail_fast_and_real_assertions():
     assert "numpy==" in lock
 
 
+def test_bootstrap_assets_clones_pinned_upstream(tmp_path):
+    """Clean clones can materialize the pinned upstream repository."""
+    source = tmp_path / "upstream-source"
+    source.mkdir()
+    (source / "environment.yml").write_text("name: ernie-rna-test\n")
+    subprocess.run(["git", "init", "-q"], cwd=source, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=source, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=source, check=True)
+    subprocess.run(["git", "add", "environment.yml"], cwd=source, check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], cwd=source, check=True)
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
+    destination = tmp_path / "repo" / "ERNIE-RNA"
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "bootstrap_assets.py"),
+            "upstream",
+            "--repository",
+            str(source),
+            "--commit",
+            commit,
+            "--destination",
+            str(destination),
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert (destination / "environment.yml").is_file()
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=destination, text=True).strip() == commit
+
+
+def test_bootstrap_assets_verifies_local_checkpoint_sources(tmp_path):
+    """Checkpoint bootstrap supports offline sources and SHA-256 verification."""
+    source_dir = tmp_path / "downloads"
+    source_dir.mkdir()
+    payload = source_dir / "model.pt"
+    payload.write_bytes(b"model-data")
+    digest = __import__("hashlib").sha256(payload.read_bytes()).hexdigest()
+    manifest = tmp_path / "assets.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "upstream": {"repository": "unused", "commit": "unused"},
+                "files": [
+                    {
+                        "name": "model.pt",
+                        "destination": "checkpoint/ERNIE-RNA_checkpoint/model.pt",
+                        "sha256": digest,
+                        "core": True,
+                    }
+                ],
+            }
+        )
+    )
+    root = tmp_path / "project"
+    root.mkdir()
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "bootstrap_assets.py"),
+            "checkpoints",
+            "--manifest",
+            str(manifest),
+            "--source-dir",
+            str(source_dir),
+            "--root",
+            str(root),
+            "--core",
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    installed = root / "checkpoint" / "ERNIE-RNA_checkpoint" / "model.pt"
+    assert installed.read_bytes() == b"model-data"
+
+
+def test_bootstrap_assets_rejects_bad_checksum(tmp_path):
+    """Checkpoint bootstrap never installs content with the wrong SHA-256."""
+    source_dir = tmp_path / "downloads"
+    source_dir.mkdir()
+    (source_dir / "model.pt").write_bytes(b"tampered")
+    manifest = tmp_path / "assets.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "upstream": {"repository": "unused", "commit": "unused"},
+                "files": [
+                    {
+                        "name": "model.pt",
+                        "destination": "checkpoint/model.pt",
+                        "sha256": "0" * 64,
+                        "core": True,
+                    }
+                ],
+            }
+        )
+    )
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "bootstrap_assets.py"),
+            "checkpoints",
+            "--manifest",
+            str(manifest),
+            "--source-dir",
+            str(source_dir),
+            "--root",
+            str(tmp_path / "project"),
+            "--core",
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    assert proc.returncode != 0
+    assert not (tmp_path / "project" / "checkpoint" / "model.pt").exists()
+
+
+def test_quick_setup_bootstraps_upstream_in_a_clean_tree(tmp_path):
+    """The quick setup path must not require pre-existing ignored assets."""
+    project = tmp_path / "project"
+    (project / "scripts").mkdir(parents=True)
+    (project / "configs").mkdir()
+    shutil.copy(REPO_ROOT / "quick_setup.sh", project / "quick_setup.sh")
+    shutil.copy(REPO_ROOT / "requirements.lock", project / "requirements.lock")
+    shutil.copy(REPO_ROOT / "scripts" / "bootstrap_assets.py", project / "scripts")
+    shutil.copy(REPO_ROOT / "configs" / "model_assets.json", project / "configs")
+
+    source = tmp_path / "upstream-source"
+    source.mkdir()
+    (source / "environment.yml").write_text("name: ernie-rna-test\n")
+    subprocess.run(["git", "init", "-q"], cwd=source, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=source, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=source, check=True)
+    subprocess.run(["git", "add", "environment.yml"], cwd=source, check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], cwd=source, check=True)
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
+
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    fake_mamba = fake_bin / "mamba"
+    fake_mamba.write_text(
+        "#!/bin/bash\n"
+        "set -e\n"
+        "if [ \"$1\" = create ]; then\n"
+        "  mkdir -p env/bin\n"
+        "  printf '#!/bin/bash\\nexit 0\\n' > env/bin/pip\n"
+        "  chmod +x env/bin/pip\n"
+        "elif [ \"$1\" = env ] && [ \"$2\" = create ]; then\n"
+        "  test -f repo/ERNIE-RNA/environment.yml\n"
+        "  mkdir -p env_py39/bin\n"
+        "  printf '#!/bin/bash\\nexit 0\\n' > env_py39/bin/python\n"
+        "  chmod +x env_py39/bin/python\n"
+        "fi\n"
+    )
+    fake_mamba.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "ERNIERNA_UPSTREAM_REPOSITORY": str(source),
+        "ERNIERNA_UPSTREAM_COMMIT": commit,
+    }
+    proc = subprocess.run(
+        ["bash", "quick_setup.sh"],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (project / "repo" / "ERNIE-RNA" / "environment.yml").is_file()
+    assert (project / "env_py39" / "bin" / "python").is_file()
+
+
 def test_readme_fastmcp_install_command_uses_existing_runtime_contract():
     """README install commands must use real files and the legacy interpreter."""
     readme = (REPO_ROOT / "README.md").read_text()
@@ -781,6 +1155,9 @@ def test_readme_fastmcp_install_command_uses_existing_runtime_contract():
     assert "--python 3.10" in readme
     assert "ERNIERNA_MODEL_PYTHON" in readme
     assert "ERNIERNA_JOB_PYTHON" in readme
+    assert 'export ERNIERNA_MODEL_PYTHON="$(pwd)/env_py39/bin/python"' in readme
+    assert "scripts/bootstrap_assets.py" in readme
+    assert "--with-checkpoints" in readme
     assert "repo/ERNIE-RNA/environment.yml" in quick_setup
     assert "env_py39/bin/python" in quick_setup
 
@@ -805,8 +1182,24 @@ def test_tracked_docs_do_not_advertise_obsolete_commands():
         option for option in info["installation"]["mcp_options"]
         if option["method"] == "fastmcp"
     )
+    manual_option = next(
+        option for option in info["installation"]["mcp_options"]
+        if option["method"] == "manual"
+    )
     assert fastmcp_option["command"].startswith("fastmcp install claude-code")
     assert "requirements.lock" in fastmcp_option["command"]
+    assert manual_option["command"] == 'claude mcp add ERNIE-RNA -- "$(pwd)/run_server.sh"'
+    embedding_info = next(
+        tool for tool in info["tools"]["sync_tools"]
+        if tool["name"] == "extract_rna_embeddings"
+    )
+    assert embedding_info["input_format"] == "Plain text or FASTA"
+    scripts_readme = (REPO_ROOT / "scripts" / "README.md").read_text()
+    assert "Text or FASTA file with RNA sequences" in scripts_readme
+    step5 = (REPO_ROOT / "reports" / "step5_scripts.md").read_text()
+    assert "| input_file | file | txt/fasta | RNA sequences |" in step5
+    step3 = (REPO_ROOT / "reports" / "step3_use_cases.md").read_text()
+    assert "| input_file | file | Text or FASTA file with RNA sequences |" in step3
 
     step7 = (REPO_ROOT / "reports" / "step7_integration.md").read_text()
     assert "claude mcp add ERNIE-RNA -- $(pwd)/run_server.sh" not in step7
@@ -844,6 +1237,20 @@ def test_test_scripts_propagates_missing_interpreter(tmp_path):
     )
     assert proc.returncode != 0
     assert "All tests completed" not in proc.stdout
+
+
+def test_test_scripts_reports_success_after_assertions():
+    """The script smoke test must not print success before output checks."""
+    lines = (REPO_ROOT / "test_scripts.sh").read_text().splitlines()
+    success_index = next(
+        index for index, line in enumerate(lines)
+        if "All tests completed" in line
+    )
+    last_assertion = max(
+        index for index, line in enumerate(lines)
+        if line.startswith("test -f results/script_tests/")
+    )
+    assert success_index > last_assertion
 
 
 def test_smoke_script_propagates_import_failure(tmp_path):
@@ -892,6 +1299,9 @@ def test_real_cli_commands_match_upstream_argparse(tmp_path, monkeypatch):
     monkeypatch.setattr(closeness, "get_repo_script_path", lambda: tmp_path / "predict_3d_clossness.py")
     monkeypatch.setattr(mrl, "get_repo_script_path", lambda: tmp_path / "predict_MRL.py")
     legacy_python = str(tmp_path / "legacy" / "python")
+    Path(legacy_python).parent.mkdir()
+    Path(legacy_python).write_text("#!/bin/bash\n")
+    Path(legacy_python).chmod(0o755)
     monkeypatch.setenv("ERNIERNA_MODEL_PYTHON", legacy_python)
 
     input_file = tmp_path / "seqs.fasta"
@@ -1126,7 +1536,7 @@ def test_embedding_real_outputs_use_requested_destination(tmp_path, monkeypatch)
         calls.append((Path(input_path), Path(output_dir)))
         np.save(Path(output_dir) / "cls_embedding.npy", np.ones((1, 768)))
         np.save(Path(output_dir) / "all_embedding.npy", np.ones((1, 6, 768)))
-        np.save(Path(output_dir) / "attnmap.npy", np.ones((1, 6, 6)))
+        np.save(Path(output_dir) / "attnmap.npy", np.ones((1, 12, 6, 6)))
         return True
 
     monkeypatch.setattr(embedding, "run_real_prediction", fake_real)
@@ -1225,6 +1635,9 @@ def test_mrl_remaps_checkpoint_with_legacy_python(tmp_path, monkeypatch):
     scaler = tmp_path / "scaler.save"
     scaler.write_bytes(b"x")
     legacy_python = str(tmp_path / "legacy" / "python")
+    Path(legacy_python).parent.mkdir()
+    Path(legacy_python).write_text("#!/bin/bash\n")
+    Path(legacy_python).chmod(0o755)
     calls = []
     remapped_paths = []
 
