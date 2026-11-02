@@ -245,8 +245,8 @@
     "mcp_options": [
       {
         "method": "fastmcp",
-        "command": "fastmcp install claude-code src/server.py --name ERNIE-RNA --python 3.10 --with-requirements requirements.lock --env \"PYTHONPATH=$(pwd)\" --env \"ERNIERNA_MODEL_PYTHON=$(pwd)/env_py39/bin/python\" --env \"ERNIERNA_JOB_PYTHON=$(pwd)/env_py39/bin/python\"",
-        "status": "Alternative; requires uv"
+        "command": "fastmcp install claude-code src/server.py --name ERNIE-RNA --python 3.10 --with-requirements requirements.lock --env \"PYTHONPATH=$(pwd)\"",
+        "status": "Alternative; requires uv; add model interpreter env options only when env_py39 exists"
       },
       {
         "method": "manual",
