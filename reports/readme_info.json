@@ -44,7 +44,7 @@
         "description": "Extract RNA sequence embeddings",
         "example_prompt": "Use extract_rna_embeddings with input file @examples/data/test_seqs.txt",
         "runtime": "~5 seconds",
-        "input_format": "Plain text (.txt)"
+        "input_format": "Plain text or FASTA"
       },
       {
         "name": "predict_mrl",
@@ -245,13 +245,13 @@
     "mcp_options": [
       {
         "method": "fastmcp",
-        "command": "fastmcp install src/server.py --name ERNIE-RNA",
-        "status": "Recommended"
+        "command": "fastmcp install claude-code src/server.py --name ERNIE-RNA --python 3.10 --with-requirements requirements.lock --env \"PYTHONPATH=$(pwd)\"",
+        "status": "Alternative; requires uv; add model interpreter env options only when env_py39 exists"
       },
       {
         "method": "manual",
-        "command": "claude mcp add ERNIE-RNA -- $(pwd)/run_server.sh",
-        "status": "Tested"
+        "command": "claude mcp add ERNIE-RNA -- \"$(pwd)/run_server.sh\"",
+        "status": "Recommended and tested"
       }
     ]
   },

@@ -22,3 +22,5 @@ logs/
 test_results/
 env_py39/
 test_output_ss/
+checkpoint/
+checkpoint

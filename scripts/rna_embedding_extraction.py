@@ -18,14 +18,23 @@ Example:
 # ==============================================================================
 import argparse
 import os
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List, Tuple
-import json
 
 # Essential scientific packages
 import numpy as np
-import torch
+
+try:
+    from lib.config import load_config
+    from lib.parsers import parse_sequences
+    from lib.runtime import model_python, upstream_env
+except ImportError:
+    from scripts.lib.config import load_config
+    from scripts.lib.parsers import parse_sequences
+    from scripts.lib.runtime import model_python, upstream_env
 
 # ==============================================================================
 # Configuration (extracted from use case)
@@ -37,6 +46,9 @@ DEFAULT_CONFIG = {
     "checkpoint_path": "./checkpoint/ERNIE-RNA_checkpoint/",
     "model_filename": "ERNIE-RNA_pretrain.pt",
     "device": "cpu",
+    "layer_idx_emb": 11,
+    "layer_idx_attn": 11,
+    "head_idx_attn": 12,
     "use_mock_mode": True  # Default to mock when models not available
 }
 
@@ -53,14 +65,8 @@ RNA_VOCAB = {
 # Inlined Utility Functions (simplified from repo)
 # ==============================================================================
 def load_sequences(file_path: Path) -> List[str]:
-    """Load RNA sequences from file. Simplified from repo/utils/io.py"""
-    sequences = []
-    with open(file_path, 'r') as f:
-        for line in f:
-            line = line.strip()
-            if line and not line.startswith('#'):  # Skip empty lines and comments
-                sequences.append(line.upper())
-    return sequences
+    """Load RNA sequences from plain text or a FASTA file."""
+    return [sequence for _, sequence in parse_sequences(file_path)]
 
 def save_embeddings(data: Dict[str, Any], file_path: Path) -> None:
     """Save embeddings to NPZ file. Simplified from repo/utils/io.py"""
@@ -120,26 +126,124 @@ def create_mock_embeddings(sequences: List[str], config: Dict[str, Any]) -> Dict
 
     return mock_results
 
-def get_repo_model(checkpoint_path: str, device: str):
-    """Lazy load repo model to minimize startup time."""
-    repo_path = Path(__file__).parent.parent / "repo" / "ERNIE-RNA"
 
-    if not repo_path.exists():
-        raise ImportError(f"Repo path not found: {repo_path}")
+def select_embeddings(result: Dict[str, Any], embedding_type: str) -> Dict[str, Any]:
+    """Return only the requested representation while preserving metadata."""
+    mapping = {
+        "cls": "cls_embeddings",
+        "sequence": "token_embeddings",
+        "attention": "attention_maps",
+    }
+    if embedding_type not in mapping:
+        raise ValueError(
+            f"embedding_type must be one of {sorted(mapping)}, got {embedding_type!r}"
+        )
+    field = mapping[embedding_type]
+    selected = {
+        field: result[field],
+        "sequence_lengths": result["sequence_lengths"],
+        "sequences": result["sequences"],
+        "embedding_type": embedding_type,
+    }
+    return selected
 
-    # Add repo to path
-    sys.path.insert(0, str(repo_path))
+def get_repo_script_path() -> Path:
+    """Get the pinned upstream embedding script."""
+    repo_path = Path(__file__).parent.parent / "repo" / "ERNIE-RNA" / "extract_embedding.py"
+    if not repo_path.is_file():
+        raise FileNotFoundError(f"Repo script not found: {repo_path}")
+    return repo_path
 
+
+def run_real_prediction(
+    input_file: Path,
+    output_dir: Path,
+    config: Dict[str, Any],
+) -> bool:
+    """Run the upstream embedding CLI with its documented arguments."""
+    checkpoint_path = Path(config["checkpoint_path"]).expanduser().resolve()
+    model_path = checkpoint_path / config["model_filename"]
+    if not model_path.is_file():
+        raise FileNotFoundError(f"Real embedding model not found: {model_path}")
+
+    device = config.get("device", "cpu")
+    script_path = get_repo_script_path()
+    normalized_input = tempfile.NamedTemporaryFile(
+        mode="w",
+        suffix=".txt",
+        prefix="ernierna_embedding_",
+        delete=False,
+    )
     try:
-        from src.utils import load_pretrained_ernierna
+        normalized_input.write("\n".join(load_sequences(input_file)))
+        normalized_input.write("\n")
+        normalized_input.close()
+        cmd = [
+            model_python(),
+            str(script_path),
+            "--seqs_path", normalized_input.name,
+            "--save_path", str(output_dir) + os.sep,
+            "--ernie_rna_pretrained_checkpoint", str(model_path.resolve()),
+            "--device", "0" if str(device).startswith("cuda") else "-1",
+            "--layer_idx_emb", str(config.get("layer_idx_emb", 11)),
+            "--layer_idx_attn", str(config.get("layer_idx_attn", 11)),
+            "--head_idx_attn", str(config.get("head_idx_attn", 12)),
+        ]
+        print(f"Running command: {' '.join(cmd)}")
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=str(script_path.parent),
+            env=upstream_env(script_path),
+        )
+    finally:
+        Path(normalized_input.name).unlink(missing_ok=True)
+    if result.stdout:
+        print(result.stdout)
+    return True
 
-        model_path = os.path.join(checkpoint_path, DEFAULT_CONFIG["model_filename"])
-        arg_overrides = {'device': device}
-        model = load_pretrained_ernierna(model_path, arg_overrides)
-        model.eval()
-        return model
-    except Exception as e:
-        raise ImportError(f"Failed to load ERNIE-RNA model: {e}")
+
+def normalize_real_embeddings(
+    cls_embeddings: np.ndarray,
+    token_embeddings: np.ndarray,
+    attention_maps: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Normalize upstream all-layer outputs to the public mock-compatible ranks."""
+    cls_embeddings = np.asarray(cls_embeddings)
+    if cls_embeddings.ndim == 3:
+        cls_embeddings = cls_embeddings[:, -1, :]
+    if cls_embeddings.ndim != 2:
+        raise ValueError(f"Unexpected CLS embedding shape: {cls_embeddings.shape}")
+
+    token_embeddings = np.asarray(token_embeddings)
+    if token_embeddings.ndim == 4:
+        token_embeddings = token_embeddings[:, -1, :, :]
+    if token_embeddings.ndim != 3:
+        raise ValueError(f"Unexpected token embedding shape: {token_embeddings.shape}")
+
+    attention_maps = np.asarray(attention_maps)
+    if attention_maps.ndim == 5:
+        attention_maps = attention_maps[:, -1, :, :, :]
+    if attention_maps.ndim == 4 and attention_maps.shape[1] != 12:
+        layer_count, remainder = divmod(attention_maps.shape[1], 12)
+        if remainder or layer_count == 0:
+            raise ValueError(f"Unexpected attention map shape: {attention_maps.shape}")
+        attention_maps = attention_maps.reshape(
+            attention_maps.shape[0],
+            layer_count,
+            12,
+            attention_maps.shape[2],
+            attention_maps.shape[3],
+        )[:, -1, :, :, :]
+    if attention_maps.ndim != 4 or attention_maps.shape[1] != 12:
+        raise ValueError(f"Unexpected attention map shape: {attention_maps.shape}")
+
+    return tuple(
+        array.astype(np.float32, copy=False)
+        for array in (cls_embeddings, token_embeddings, attention_maps)
+    )
 
 # ==============================================================================
 # Core Function (main logic extracted from use case)
@@ -171,7 +275,18 @@ def run_rna_embedding_extraction(
     """
     # Setup
     input_file = Path(input_file)
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    if "config_file" in kwargs:
+        file_config = load_config(kwargs.pop("config_file"))
+        config = {**file_config, **(config or {})}
+    if "mock_mode" in kwargs:
+        kwargs["use_mock_mode"] = bool(kwargs.pop("mock_mode"))
+    explicit = kwargs.pop("use_mock_mode", None)
+    config = {**DEFAULT_CONFIG, **(config or {})}
+    if explicit is not None:
+        config["use_mock_mode"] = explicit
+    config.update(kwargs)
+    if output_file is not None:
+        output_file = Path(output_file).expanduser().resolve()
 
     if not input_file.exists():
         raise FileNotFoundError(f"Input file not found: {input_file}")
@@ -190,7 +305,13 @@ def run_rna_embedding_extraction(
     checkpoint_path = config["checkpoint_path"]
     model_path = Path(checkpoint_path) / config["model_filename"]
 
-    if not model_path.exists() or config.get("use_mock_mode", False):
+    use_mock_mode = config.get("use_mock_mode", False)
+    if not model_path.exists() and not use_mock_mode:
+        raise FileNotFoundError(
+            f"Model not found for real embedding extraction: {model_path}"
+        )
+
+    if not model_path.exists() or use_mock_mode:
         print(f"Warning: Model not found at {model_path}")
         print("Using mock mode to demonstrate workflow...")
 
@@ -206,45 +327,38 @@ def run_rna_embedding_extraction(
         # Real model processing
         print("Loading ERNIE-RNA model...")
         try:
-            model = get_repo_model(checkpoint_path, config['device'])
-
-            # Convert sequences to indices
-            rna_index, rna_len_lst = seq_to_index(sequences)
-
-            # Prepare input tensor
-            rna_input = torch.tensor(rna_index, dtype=torch.long)
-            if config['device'].startswith('cuda'):
-                rna_input = rna_input.cuda()
-
-            # Extract features
-            print("Extracting features...")
-            with torch.no_grad():
-                features = model(rna_input, features_only=True, return_all_hiddens=True)
-
-                # Get different types of embeddings
-                cls_embeddings = features['encoder_out'][0][0, :, :]  # CLS token embeddings
-                token_embeddings = features['encoder_out'][0][1:, :, :]  # Token-level embeddings
-                attention_maps = features.get('encoder_attention', None)  # Attention maps
-
+            real_output_dir = (
+                output_file.parent
+                if output_file
+                else Path(f"results/embeddings_{input_file.stem}").resolve()
+            )
+            real_output_dir.mkdir(parents=True, exist_ok=True)
+            run_real_prediction(input_file, real_output_dir, config)
+            cls_embeddings = np.load(real_output_dir / "cls_embedding.npy")
+            token_embeddings = np.load(real_output_dir / "all_embedding.npy")
+            attention_maps = np.load(real_output_dir / "attnmap.npy")
+            cls_embeddings, token_embeddings, attention_maps = normalize_real_embeddings(
+                cls_embeddings,
+                token_embeddings,
+                attention_maps,
+            )
             result = {
-                'cls_embeddings': cls_embeddings.cpu().numpy(),
-                'token_embeddings': token_embeddings.cpu().numpy(),
-                'attention_maps': attention_maps.cpu().numpy() if attention_maps is not None else None,
-                'sequence_lengths': rna_len_lst,
+                'cls_embeddings': cls_embeddings,
+                'token_embeddings': token_embeddings,
+                'attention_maps': attention_maps,
+                'sequence_lengths': [len(seq) for seq in sequences],
                 'sequences': sequences
             }
-
             print("Real feature extraction completed successfully!")
 
         except Exception as e:
-            print(f"Error during model processing: {e}")
-            print("Falling back to mock mode...")
-            result = create_mock_embeddings(sequences, config)
+            raise RuntimeError(f"Real embedding extraction failed: {e}") from e
 
     # Save output if requested
     output_path = None
     if output_file:
         output_path = Path(output_file)
+        result = select_embeddings(result, config.get("embedding_type", "cls"))
         save_embeddings(result, output_path)
         print(f"Embeddings saved to: {output_path}")
 
@@ -277,16 +391,23 @@ def main():
                        help='Computing device (cpu or cuda:0)')
     parser.add_argument('--checkpoint',
                        help='Path to ERNIE-RNA checkpoint directory')
-    parser.add_argument('--mock-mode', action='store_true',
-                       help='Force mock mode (useful for testing)')
+    parser.add_argument(
+        '--embedding-type',
+        choices=('cls', 'sequence', 'attention'),
+        help='Embedding representation to persist',
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--mock-mode', action='store_true',
+                      help='Force mock mode (useful for testing)')
+    mode.add_argument('--real-mode', action='store_true',
+                      help='Require real model inference')
 
     args = parser.parse_args()
 
     # Load config if provided
     config = None
     if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
+        config = load_config(args.config)
 
     # Override with command line arguments
     overrides = {}
@@ -294,8 +415,12 @@ def main():
         overrides['device'] = args.device
     if args.checkpoint:
         overrides['checkpoint_path'] = args.checkpoint
+    if args.embedding_type:
+        overrides['embedding_type'] = args.embedding_type
     if args.mock_mode:
         overrides['use_mock_mode'] = True
+    if args.real_mode:
+        overrides['use_mock_mode'] = False
 
     try:
         # Run embedding extraction

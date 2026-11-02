@@ -12,6 +12,7 @@
 - [Available Tools](#available-tools)
 - [Examples](#examples)
 - [Troubleshooting](#troubleshooting)
+- [Verification Status](#verification-status)
 
 ## Overview
 
@@ -65,16 +66,28 @@ The easiest way to set up the environment is using the provided setup script:
 
 ```bash
 cd ernierna_mcp
+
+# Choose one:
 bash quick_setup.sh
+
+# Or download the five core model checkpoints during setup (~2 GB)
+bash quick_setup.sh --with-checkpoints
 ```
 
-This will automatically create the environment and install all dependencies.
+This creates the Python 3.10 MCP control environment. When mamba or conda is
+available, it also creates `./env_py39` for real-model inference. If neither is
+available, mock mode works but real-model calls require the legacy environment
+described under Manual Installation. Missing ignored assets are bootstrapped
+from the pinned upstream repository through `scripts/bootstrap_assets.py`.
 
 ### Manual Installation (Alternative)
 
 If you prefer manual installation:
 
 ```bash
+# Materialize the pinned upstream repository if it is not present
+python3 scripts/bootstrap_assets.py upstream
+
 # Create main MCP environment
 mamba create -p ./env python=3.10 -y
 mamba activate ./env
@@ -83,7 +96,14 @@ mamba activate ./env
 mamba env create -f repo/ERNIE-RNA/environment.yml -p ./env_py39 -y
 
 # Install MCP dependencies
-pip install fastmcp loguru --ignore-installed
+pip install -r requirements.lock
+
+# Optional: download and verify core model checkpoints
+python scripts/bootstrap_assets.py checkpoints --core
+
+# Offline mirror alternative
+python scripts/bootstrap_assets.py checkpoints --core \
+  --source-dir /path/to/checkpoint-downloads
 ```
 
 ---
@@ -91,6 +111,15 @@ pip install fastmcp loguru --ignore-installed
 ## Local Usage (Scripts)
 
 You can use the scripts directly without MCP for local processing.
+
+For real-mode commands, keep the control environment active but point model
+subprocesses at the legacy interpreter:
+
+```bash
+mamba activate ./env
+export ERNIERNA_MODEL_PYTHON="$(pwd)/env_py39/bin/python"
+export ERNIERNA_JOB_PYTHON="$ERNIERNA_MODEL_PYTHON"
+```
 
 ### Available Scripts
 
@@ -113,11 +142,12 @@ mamba activate ./env
 python scripts/rna_embedding_extraction.py \
   --input examples/data/test_seqs.txt \
   --output results/embeddings.npz \
-  --config configs/rna_embedding_config.json
+  --config configs/rna_embedding_config.json \
+  --device cuda:0 --real-mode
 ```
 
 **Parameters:**
-- `--input, -i`: Input file with RNA sequences (one per line) (required)
+- `--input, -i`: Plain-text or FASTA file with RNA sequences (required)
 - `--output, -o`: Output path for embeddings (.npz file) (default: input.npz)
 - `--config, -c`: Configuration file (optional)
 - `--embedding-type`: Type of embeddings ('cls', 'sequence', 'attention') (default: cls)
@@ -129,7 +159,8 @@ python scripts/rna_embedding_extraction.py \
 python scripts/secondary_structure_prediction.py \
   --input examples/data/ss_prediction/bpRNA-1m_testseqs.fasta \
   --output results/structures \
-  --dataset bpRNA-1m
+  --dataset bpRNA-1m \
+  --device cuda:0 --real-mode
 ```
 
 **Parameters:**
@@ -144,7 +175,8 @@ python scripts/secondary_structure_prediction.py \
 python scripts/closeness_3d_prediction.py \
   --input examples/data/test_seqs.txt \
   --output results/3d_maps \
-  --visualize
+  --visualize \
+  --device cuda:0 --real-mode
 ```
 
 **Parameters:**
@@ -158,7 +190,8 @@ python scripts/closeness_3d_prediction.py \
 ```bash
 python scripts/mrl_prediction.py \
   --input examples/data/MRL_data/seqs.fasta \
-  --output results/mrl_predictions
+  --output results/mrl_predictions \
+  --device cuda:0 --real-mode
 ```
 
 **Parameters:**
@@ -170,21 +203,29 @@ python scripts/mrl_prediction.py \
 
 ## MCP Server Installation
 
-### Option 1: Using fastmcp (Recommended)
-
-```bash
-# Install MCP server for Claude Code
-fastmcp install src/server.py --name ERNIE-RNA
-```
-
-### Option 2: Manual Installation for Claude Code
+### Option 1: Manual Installation for Claude Code (Recommended)
 
 ```bash
 # Add MCP server to Claude Code
-claude mcp add ERNIE-RNA -- $(pwd)/run_server.sh
+claude mcp add ERNIE-RNA -- "$(pwd)/run_server.sh"
 
 # Verify installation
 claude mcp list
+```
+
+### Option 2: Using fastmcp
+
+The FastMCP Claude installer requires `uv` on `PATH`.
+
+```bash
+fastmcp install claude-code src/server.py --name ERNIE-RNA \
+  --python 3.10 \
+  --with-requirements requirements.lock \
+  --env "PYTHONPATH=$(pwd)"
+
+# Append these two options only after env_py39 has been created:
+#   --env "ERNIERNA_MODEL_PYTHON=$(pwd)/env_py39/bin/python" \
+#   --env "ERNIERNA_JOB_PYTHON=$(pwd)/env_py39/bin/python"
 ```
 
 ### Option 3: Configure in settings.json
@@ -195,7 +236,7 @@ Add to `~/.claude/settings.json`:
 {
   "mcpServers": {
     "ERNIE-RNA": {
-      "command": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/ernierna_mcp/run_server.sh"
+      "command": "/path/to/ernierna_mcp/run_server.sh"
     }
   }
 }
@@ -216,6 +257,9 @@ claude
 
 ### Example Prompts
 
+The prompts below use `mock_mode=true` so they run without model checkpoints.
+Remove that argument when you want real ERNIE-RNA inference.
+
 #### Tool Discovery
 ```
 What tools are available from ERNIE-RNA?
@@ -223,23 +267,23 @@ What tools are available from ERNIE-RNA?
 
 #### Basic Usage
 ```
-Use extract_rna_embeddings with input file @examples/data/test_seqs.txt
+Use extract_rna_embeddings with input file @examples/data/test_seqs.txt and mock_mode=true for a smoke test
 ```
 
 #### With Configuration
 ```
-Run predict_mrl on @examples/data/MRL_data/seqs.fasta using config @configs/mrl_prediction_config.json
+Run predict_mrl on @examples/data/MRL_data/seqs.fasta using config @configs/mrl_prediction_config.json and mock_mode=true for a smoke test
 ```
 
 #### Long-Running Tasks (Submit API)
 ```
-Submit submit_secondary_structure_prediction for @examples/data/ss_prediction/bpRNA-1m_testseqs.fasta
+Submit submit_secondary_structure_prediction for @examples/data/ss_prediction/bpRNA-1m_testseqs.fasta with mock_mode=true for a smoke test
 Then check the job status
 ```
 
 #### Batch Processing
 ```
-Process these files in batch using submit_batch_rna_embeddings:
+Process these files in batch using submit_batch_rna_embeddings with mock_mode=true for a smoke test:
 - @examples/data/test_seqs.txt
 - @examples/data/MRL_data/seqs.fasta
 ```
@@ -266,7 +310,7 @@ Add to `~/.gemini/settings.json`:
 {
   "mcpServers": {
     "ERNIE-RNA": {
-      "command": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/ernierna_mcp/run_server.sh"
+      "command": "/path/to/ernierna_mcp/run_server.sh"
     }
   }
 }
@@ -310,7 +354,7 @@ These tools return a job_id for tracking (> 10 minutes):
 
 | Tool | Description | Input Types |
 |------|-------------|-------------|
-| `submit_batch_rna_embeddings` | Batch RNA embedding extraction | Multiple .txt files |
+| `submit_batch_rna_embeddings` | Batch RNA embedding extraction | Multiple .txt/.fasta files |
 | `submit_batch_mrl_prediction` | Batch MRL prediction | Multiple .fasta files |
 | `submit_batch_3d_closeness` | Batch 3D closeness prediction | Multiple .txt/.fasta files |
 | `submit_batch_secondary_structure` | Batch secondary structure prediction | Multiple .fasta files |
@@ -346,17 +390,21 @@ These tools return a job_id for tracking (> 10 minutes):
 python scripts/rna_embedding_extraction.py \
   --input examples/data/test_seqs.txt \
   --output results/example1/embeddings.npz \
-  --embedding-type cls
+  --embedding-type cls \
+  --device cuda:0 --real-mode
 ```
 
 **Using MCP (in Claude Code):**
 ```
-Use extract_rna_embeddings to process @examples/data/test_seqs.txt and save embeddings to results/example1/embeddings.npz with embedding_type "cls"
+Use extract_rna_embeddings to process @examples/data/test_seqs.txt and save embeddings to results/example1/embeddings.npz with embedding_type "cls" and mock_mode=true for a smoke test
 ```
 
 **Expected Output:**
-- CLS token embeddings (768-dimensional vectors for each sequence)
-- Token-level embeddings and attention maps (if requested)
+- `cls`: `(num_sequences, 768)`
+- `sequence`: `(num_sequences, max_length + 2, 768)`
+- `attention`: `(num_sequences, 12, max_length + 2, max_length + 2)`
+- Real inference uses the final transformer layer; mock and real modes share
+  these ranks and `float32` arrays.
 - NPZ archive with embeddings and sequence metadata
 
 ### Example 2: Secondary Structure Prediction
@@ -368,12 +416,13 @@ Use extract_rna_embeddings to process @examples/data/test_seqs.txt and save embe
 python scripts/secondary_structure_prediction.py \
   --input examples/data/ss_prediction/bpRNA-1m_testseqs.fasta \
   --output results/structures \
-  --dataset bpRNA-1m
+  --dataset bpRNA-1m \
+  --device cuda:0 --real-mode
 ```
 
 **Using MCP (in Claude Code):**
 ```
-Run predict_secondary_structure on @examples/data/ss_prediction/bpRNA-1m_testseqs.fasta with dataset "bpRNA-1m" and save to results/structures
+Run predict_secondary_structure on @examples/data/ss_prediction/bpRNA-1m_testseqs.fasta with dataset "bpRNA-1m", save to results/structures, and use mock_mode=true for a smoke test
 ```
 
 **Expected Output:**
@@ -388,13 +437,14 @@ Run predict_secondary_structure on @examples/data/ss_prediction/bpRNA-1m_testseq
 **Using Script:**
 ```bash
 for f in examples/data/ss_prediction/*.fasta; do
-  python scripts/secondary_structure_prediction.py --input "$f" --output results/batch/
+  python scripts/secondary_structure_prediction.py \
+    --input "$f" --output results/batch/ --device cuda:0 --real-mode
 done
 ```
 
 **Using MCP (in Claude Code):**
 ```
-Submit batch processing for all FASTA files in @examples/data/ss_prediction/ using submit_batch_secondary_structure
+Submit batch processing for all FASTA files in @examples/data/ss_prediction/ using submit_batch_secondary_structure with mock_mode=true for a smoke test
 ```
 
 **Expected Output:**
@@ -464,7 +514,7 @@ The `configs/` directory contains configuration templates:
 mamba create -p ./env python=3.10 -y
 mamba env create -f repo/ERNIE-RNA/environment.yml -p ./env_py39 -y
 mamba activate ./env
-pip install fastmcp loguru click pandas numpy tqdm
+pip install 'fastmcp==2.14.7' 'loguru==0.7.3' click pandas 'numpy==1.26.4' 'tqdm==4.66.2'
 ```
 
 **Problem:** Import errors
@@ -482,7 +532,7 @@ claude mcp list
 
 # Re-add if needed
 claude mcp remove ERNIE-RNA
-claude mcp add ERNIE-RNA -- $(pwd)/run_server.sh
+claude mcp add ERNIE-RNA -- "$(pwd)/run_server.sh"
 ```
 
 **Problem:** Tools not working
@@ -513,14 +563,19 @@ Use get_job_log with job_id "<job_id>" and tail 100 to see error details
 ### Mock Mode vs Real Mode
 
 **Problem:** Want to use real models instead of mock mode
-1. Download ERNIE-RNA models (see original repository)
-2. Place models in `./checkpoint/` directory
+1. Run `python scripts/bootstrap_assets.py checkpoints --core` (or `--all`)
+2. The script verifies SHA-256 and installs models in `./checkpoint/`
 3. Set `mock_mode: false` in tool calls or config files
 
 **Problem:** Models not found
-- All tools default to mock mode for testing
-- Mock mode generates realistic outputs without requiring model downloads
-- Real models provide actual ERNIE-RNA predictions when available
+- Synchronous tools and the batch embedding/MRL/3D tools default to
+  `mock_mode=true`.
+- `submit_secondary_structure_prediction` and
+  `submit_batch_secondary_structure` default to real mode
+  (`mock_mode=false`); pass `mock_mode=true` explicitly for a no-model smoke
+  test.
+- Real models provide actual ERNIE-RNA predictions when the legacy environment
+  and checkpoints are available.
 
 ---
 
@@ -544,10 +599,10 @@ bash test_scripts.sh
 ```bash
 # Run MCP server in development mode
 mamba activate ./env
-python src/server.py
+PYTHONPATH="$(pwd)" python src/server.py
 
 # Or use FastMCP dev mode
-fastmcp dev src/server.py
+PYTHONPATH="$(pwd)" fastmcp dev src/server.py
 ```
 
 ### Checking Installation
@@ -562,6 +617,15 @@ mamba run -p ./env_py39 python -c "import torch; import fairseq; print('Legacy e
 # Check tool count
 mamba run -p ./env python -c "from src.server import mcp; print(f'{len(list(mcp._tool_manager._tools))} tools loaded')"
 ```
+
+---
+
+## Verification Status
+
+The latest repository-local acceptance summary is in
+[`ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md). It records the tested real-model
+paths, current tool count, regression result, and explicitly marked
+client/auxiliary limitations.
 
 ---
 

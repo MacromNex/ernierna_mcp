@@ -1,10 +1,15 @@
 # ERNIE-RNA MCP Integration Status
 
+> Historical integration record. Current audited status is in
+> [`ACCEPTANCE_STATUS.md`](ACCEPTANCE_STATUS.md). These checks do not by
+> themselves establish production readiness.
+
 ## 🎉 Step 7: Integration Testing - **COMPLETED**
 
 **Date**: 2025-12-25
 **Status**: ✅ **ALL CORE TASKS COMPLETED**
-**Confidence**: **HIGH** - Ready for production use
+**Confidence**: **HIGH** for local integration checks; production readiness is
+not established without task-specific scientific and operational validation.
 
 ---
 
@@ -43,7 +48,7 @@
 
 ---
 
-## 🚀 Ready for Production Use
+## ✅ Validated Local Capabilities
 
 ### Core Functionality Verified
 - **17 Tools**: All tools registered and accessible through MCP
@@ -94,7 +99,7 @@
 | **Error Handling** | ✅ Robust | Structured responses |
 | **Example Data** | ✅ Available | All test files verified |
 
-**Overall Success Rate**: **100%** (8/8 categories complete)
+**Integration Check Success Rate**: **100%** (8/8 recorded categories)
 
 ---
 
@@ -115,13 +120,18 @@
 
 ## 🏁 **CONCLUSION**
 
-The ERNIE-RNA MCP server is **FULLY OPERATIONAL** and ready for production use. All core functionality has been implemented, tested, and validated. The server successfully integrates with Claude Code, provides 17 comprehensive RNA analysis tools, and includes robust job management for both synchronous and asynchronous operations.
+The ERNIE-RNA MCP server is operational in the audited local environment. The
+server integrates with Claude Code, exposes 17 RNA analysis and job-management
+tools, and includes synchronous and asynchronous operations. Production use
+still requires deployment-specific validation, including data, resource,
+security, and scientific acceptance checks.
 
-**Recommendation**: Proceed with manual testing using the provided test prompts to validate end-to-end functionality in real usage scenarios.
+**Recommendation**: Use the current audit evidence for the tested paths and run
+deployment-specific acceptance checks before production use.
 
 ---
 
 **Project**: NucleicMCP/ERNIE-RNA
 **Phase**: Integration Testing
-**Status**: ✅ **COMPLETE**
-**Next Phase**: Manual validation and production deployment
+**Status**: ✅ **HISTORICAL PREFLIGHT COMPLETE**
+**Next Phase**: Deployment-specific acceptance and operational validation

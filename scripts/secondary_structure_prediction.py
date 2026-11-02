@@ -22,7 +22,14 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List, Tuple
-import json
+try:
+    from lib.config import load_config
+    from lib.parsers import read_fasta as strict_read_fasta
+    from lib.runtime import model_python, upstream_env
+except ImportError:
+    from scripts.lib.config import load_config
+    from scripts.lib.parsers import read_fasta as strict_read_fasta
+    from scripts.lib.runtime import model_python, upstream_env
 
 # ==============================================================================
 # Configuration (extracted from use case)
@@ -56,26 +63,7 @@ def read_fasta(file_path: Path) -> List[Tuple[str, str]]:
     Returns:
         list: List of tuples (name, sequence)
     """
-    sequences = []
-    with open(file_path, 'r') as f:
-        current_name = None
-        current_seq = ""
-
-        for line in f:
-            line = line.strip()
-            if line.startswith('>'):
-                if current_name is not None:
-                    sequences.append((current_name, current_seq))
-                current_name = line[1:]  # Remove '>' character
-                current_seq = ""
-            elif line:
-                current_seq += line.upper()
-
-        # Don't forget the last sequence
-        if current_name is not None:
-            sequences.append((current_name, current_seq))
-
-    return sequences
+    return strict_read_fasta(file_path)
 
 def save_ct_file(sequence: str, seq_name: str, output_path: Path, prediction_type: str = "mock") -> None:
     """
@@ -110,12 +98,12 @@ def create_mock_predictions(sequences: List[Tuple[str, str]], output_dir: Path) 
         clean_name = seq_name.replace(' ', '_').replace('/', '_')
 
         # Create fine-tuned prediction
-        ft_path = output_dir / f"{clean_name}_ft.ct"
+        ft_path = output_dir / f"{clean_name}_finetune_prediction.ct"
         save_ct_file(sequence, seq_name, ft_path, "Fine-tuned")
         output_files["fine_tuned"].append(str(ft_path))
 
         # Create zero-shot prediction
-        zs_path = output_dir / f"{clean_name}_zeroshot.ct"
+        zs_path = output_dir / f"{clean_name}_zeroshot_prediction.ct"
         save_ct_file(sequence, seq_name, zs_path, "Zero-shot")
         output_files["zero_shot"].append(str(zs_path))
 
@@ -136,13 +124,13 @@ def run_real_prediction(input_file: Path, output_dir: Path, dataset_name: str, d
     """Run the real ERNIE-RNA secondary structure prediction."""
     script_path = get_repo_script_path()
 
-    # Map device parameter
-    device_arg = "0" if device.startswith("cuda") else "cpu"
+    # Map the wrapper device string to the upstream --device contract.
+    device_arg = "0" if device.startswith("cuda") else "-1"
 
     cmd = [
-        'python', str(script_path),
+        model_python(), str(script_path),
         '--dataset_name', dataset_name,
-        '--seqs_path', str(input_file),
+        '--seqs_path', str(Path(input_file).expanduser().resolve()),
         '--save_path', str(output_dir),
         '--device', device_arg
     ]
@@ -150,7 +138,14 @@ def run_real_prediction(input_file: Path, output_dir: Path, dataset_name: str, d
     print(f"Running command: {' '.join(cmd)}")
 
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=str(script_path.parent),
+            env=upstream_env(script_path),
+        )
         print("Secondary structure prediction completed successfully!")
         print("\nOutput:")
         print(result.stdout)
@@ -191,8 +186,17 @@ def run_secondary_structure_prediction(
         >>> print(result['output_dir'])
     """
     # Setup
-    input_file = Path(input_file)
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    input_file = Path(input_file).expanduser().resolve()
+    if "config_file" in kwargs:
+        file_config = load_config(kwargs.pop("config_file"))
+        config = {**file_config, **(config or {})}
+    if "mock_mode" in kwargs:
+        kwargs["use_mock_mode"] = bool(kwargs.pop("mock_mode"))
+    explicit = kwargs.pop("use_mock_mode", None)
+    config = {**DEFAULT_CONFIG, **(config or {})}
+    if explicit is not None:
+        config["use_mock_mode"] = explicit
+    config.update(kwargs)
 
     if not input_file.exists():
         raise FileNotFoundError(f"Input file not found: {input_file}")
@@ -202,6 +206,7 @@ def run_secondary_structure_prediction(
         output_dir = Path(f"results/secondary_structures_{input_file.stem}")
     else:
         output_dir = Path(output_dir)
+    output_dir = output_dir.expanduser().resolve()
 
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -222,11 +227,11 @@ def run_secondary_structure_prediction(
     if not sequences:
         raise ValueError("No sequences found in input file")
 
-    # Try real prediction first, fall back to mock
+    use_mock_mode = config.get("use_mock_mode", False)
     success = False
     result_files = {}
 
-    if not config.get("use_mock_mode", False):
+    if not use_mock_mode:
         try:
             print("Attempting real ERNIE-RNA prediction...")
             success = run_real_prediction(
@@ -236,25 +241,23 @@ def run_secondary_structure_prediction(
 
             if success:
                 # Scan output directory for generated files
-                ft_files = list(output_dir.glob("*_ft.ct"))
-                zs_files = list(output_dir.glob("*_zeroshot.ct"))
+                ft_files = list(output_dir.glob("*_finetune_prediction.ct"))
+                zs_files = list(output_dir.glob("*_zeroshot_prediction.ct"))
 
                 result_files = {
                     "fine_tuned": [str(f) for f in ft_files],
                     "zero_shot": [str(f) for f in zs_files]
                 }
+                if not ft_files and not zs_files:
+                    raise RuntimeError("Real secondary-structure prediction produced no CT files")
+            else:
+                raise RuntimeError("Real secondary-structure prediction returned failure")
 
         except Exception as e:
-            print(f"Real prediction failed: {e}")
-            success = False
+            raise RuntimeError(f"Real secondary-structure prediction failed: {e}") from e
 
-    # Use mock mode if real prediction failed or was requested
-    if not success or config.get("use_mock_mode", False):
-        if not success:
-            print("Falling back to mock mode...")
-        else:
-            print("Using mock mode as requested...")
-
+    if use_mock_mode:
+        print("Using mock mode as requested...")
         result_files = create_mock_predictions(sequences, output_dir)
         print(f"Mock prediction completed! Files in: {output_dir}")
 
@@ -295,16 +298,18 @@ def main():
                        help='Dataset name for prediction model')
     parser.add_argument('--device',
                        help='Computing device (cpu or cuda:0)')
-    parser.add_argument('--mock-mode', action='store_true',
-                       help='Force mock mode (useful for testing)')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--mock-mode', action='store_true',
+                      help='Force mock mode (useful for testing)')
+    mode.add_argument('--real-mode', action='store_true',
+                      help='Require real model inference')
 
     args = parser.parse_args()
 
     # Load config if provided
     config = None
     if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
+        config = load_config(args.config)
 
     # Override with command line arguments
     overrides = {}
@@ -314,6 +319,8 @@ def main():
         overrides['device'] = args.device
     if args.mock_mode:
         overrides['use_mock_mode'] = True
+    if args.real_mode:
+        overrides['use_mock_mode'] = False
 
     try:
         # Run secondary structure prediction

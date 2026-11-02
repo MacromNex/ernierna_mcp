@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "upstream": {
+    "repository": "https://github.com/Bruce-ywj/ERNIE-RNA.git",
+    "commit": "43bc06de1088ed03ffd7de918ad4b2c2a3346a43"
+  },
+  "files": [
+    {
+      "name": "ERNIE-RNA_pretrain.pt",
+      "destination": "checkpoint/ERNIE-RNA_checkpoint/ERNIE-RNA_pretrain.pt",
+      "sha256": "50ac42d4a2af361b8a7d9fb62546e3f380c32893b179554609440339a6676851",
+      "core": true,
+      "source": {
+        "type": "google_drive",
+        "file_id": "1CmNxJxgjDhRoBdlDODFFjDNNzJMHVzmO"
+      }
+    },
+    {
+      "name": "ERNIE-RNA-UTR_ML_CNN_checkpoint.pt",
+      "destination": "checkpoint/ERNIE-RNA_UTR_MRL_checkpoint/ERNIE-RNA-UTR_ML_CNN_checkpoint.pt",
+      "sha256": "3d4a2d997f24aca6a44e99c8302fb2095e57ada7f4c7ad4b595b89084bfd9849",
+      "core": true,
+      "source": {
+        "type": "google_drive",
+        "file_id": "1YuI1oToq0b70hV5H7wgZ-FaObaxClHlf"
+      }
+    },
+    {
+      "name": "scaler.save",
+      "destination": "checkpoint/ERNIE-RNA_UTR_MRL_checkpoint/scaler.save",
+      "sha256": "cff2a675f1532e3d0eaf9cb138c9a2d5e7a1c06f8e16c424d88477bd9f7953c5",
+      "core": true,
+      "source": {
+        "type": "github",
+        "url": "https://raw.githubusercontent.com/Bruce-ywj/ERNIE-RNA/43bc06de1088ed03ffd7de918ad4b2c2a3346a43/checkpoint/ERNIE-RNA_UTR_MRL_checkpoint/scaler.save"
+      }
+    },
+    {
+      "name": "ERNIE-RNA_3D_closeness_attnmap_dp16_finetuned.pt",
+      "destination": "checkpoint/ERNIE-RNA_3d_clossness_checkpoint/ERNIE-RNA_3D_closeness_attnmap_dp16_finetuned.pt",
+      "sha256": "f72556237021f0d8c4894a287c02da35d47d292f4ab2b6192cfb28c159101968",
+      "core": true,
+      "source": {
+        "type": "google_drive",
+        "file_id": "1YQ-FJXFnP0BzW-gJZGohHFlRCKM-jO5b"
+      }
+    },
+    {
+      "name": "ERNIE-RNA_attn-map_ss_prediction_bpRNA-1m_checkpoint.pt",
+      "destination": "checkpoint/ERNIE-RNA_ss_prediction_checkpoint/ERNIE-RNA_attn-map_ss_prediction_bpRNA-1m_checkpoint.pt",
+      "sha256": "c528cd8b4299fcb0a502093c617946596fb6e12b9db9090c5053e99c2e640653",
+      "core": true,
+      "source": {
+        "type": "google_drive",
+        "file_id": "1tvoHc66uQ796mqlbKgJrl-MiRPQGylR5"
+      }
+    },
+    {
+      "name": "ERNIE-RNA_attn-map_ss_prediction_RNA3DB_checkpoint.pt",
+      "destination": "checkpoint/ERNIE-RNA_ss_prediction_checkpoint/ERNIE-RNA_attn-map_ss_prediction_RNA3DB_checkpoint.pt",
+      "sha256": "618a583a8fdc118919facf1658786c1618df3c73afa9ebe1c142201ed726791a",
+      "core": false,
+      "source": {
+        "type": "google_drive",
+        "file_id": "1CRuc1mo2wqfKxbv9UTlaXMWBZjuBAxDE"
+      }
+    },
+    {
+      "name": "ERNIE-RNA_attn-map_frozen_ss_prediction_bpRNA-1m_checkpoint.pt",
+      "destination": "checkpoint/ERNIE-RNA_ss_prediction_checkpoint/ERNIE-RNA_attn-map_frozen_ss_prediction_bpRNA-1m_checkpoint.pt",
+      "sha256": "1f65095d94e404437583a8d60c40c56444865af68e8e1f0fa1a200b951d66724",
+      "core": false,
+      "source": {
+        "type": "google_drive",
+        "file_id": "1ii6XDkAsfVC--ZN2o3uiOcF5j9TTcvm7"
+      }
+    },
+    {
+      "name": "ERNIE-RNA_attn-map_ss_prediction_RIVAS_checkpoint.pt",
+      "destination": "checkpoint/ERNIE-RNA_ss_prediction_checkpoint/ERNIE-RNA_attn-map_ss_prediction_RIVAS_checkpoint.pt",
+      "sha256": "22b6b1e8994460b1eb620a0548d6b4cd6d362df10ef59c4ca1bb59caffda8a6e",
+      "core": false,
+      "source": {
+        "type": "google_drive",
+        "file_id": "1_0skCEMLWPxslnneDskTxgfBwkWlhZBe"
+      }
+    }
+  ]
+}

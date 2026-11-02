@@ -24,7 +24,9 @@ import argparse
 import subprocess
 
 # Add the repo source to path for imports
-sys.path.append(os.path.join(os.path.dirname(__file__), '../repo/ERNIE-RNA'))
+PROJECT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+REPO_DIR = os.path.join(PROJECT_DIR, 'repo', 'ERNIE-RNA')
+sys.path.append(REPO_DIR)
 
 
 def read_fasta(filepath):
@@ -69,6 +71,8 @@ def predict_secondary_structure(input_file, output_dir, dataset_name='bpRNA-1m',
         dataset_name (str): Training dataset name for model selection
         device (str): Computing device ('cpu' or 'cuda:0')
     """
+    input_file = os.path.abspath(input_file)
+    output_dir = os.path.abspath(output_dir)
     print(f"Predicting secondary structure for sequences in: {input_file}")
     print(f"Using dataset: {dataset_name}")
     print(f"Output directory: {output_dir}")
@@ -89,7 +93,7 @@ def predict_secondary_structure(input_file, output_dir, dataset_name='bpRNA-1m',
         device_arg = '-1'  # Default to CPU
 
     # Check if model files exist
-    checkpoint_dir = os.path.join(os.path.dirname(__file__), '../checkpoint')
+    checkpoint_dir = os.path.join(PROJECT_DIR, 'checkpoint')
     main_model_path = os.path.join(checkpoint_dir, 'ERNIE-RNA_checkpoint', 'ERNIE-RNA_pretrain.pt')
 
     if not os.path.exists(main_model_path):
@@ -104,8 +108,8 @@ def predict_secondary_structure(input_file, output_dir, dataset_name='bpRNA-1m',
 
         # Create mock CT files for each sequence
         for seq_name, seq in sequences:
-            ct_file_path = os.path.join(output_dir, f"{seq_name}_ft.ct")
-            zeroshot_file_path = os.path.join(output_dir, f"{seq_name}_zeroshot.ct")
+            ct_file_path = os.path.join(output_dir, f"{seq_name}_finetune_prediction.ct")
+            zeroshot_file_path = os.path.join(output_dir, f"{seq_name}_zeroshot_prediction.ct")
 
             # Create mock CT content (simplified format)
             seq_len = len(seq)
@@ -121,15 +125,18 @@ def predict_secondary_structure(input_file, output_dir, dataset_name='bpRNA-1m',
                     pair = 0  # Mock no pairing for simplicity
                     f.write(f"{i:6}  {nucleotide}  {i-1:6}  {i+1:6}  {pair:6}  {i:6}\n")
 
-            print(f"Mock CT files created: {seq_name}_ft.ct, {seq_name}_zeroshot.ct")
+            print(
+                f"Mock CT files created: {seq_name}_finetune_prediction.ct, "
+                f"{seq_name}_zeroshot_prediction.ct"
+            )
 
         print(f"\nMock prediction completed! Output files in: {output_dir}")
-        print(f"Fine-tuned predictions: *_ft.ct")
-        print(f"Zero-shot predictions: *_zeroshot.ct")
+        print(f"Fine-tuned predictions: *_finetune_prediction.ct")
+        print(f"Zero-shot predictions: *_zeroshot_prediction.ct")
         return True
 
     # Construct command to run the original script
-    script_path = os.path.join(os.path.dirname(__file__), '../repo/ERNIE-RNA/predict_ss_rna.py')
+    script_path = os.path.join(REPO_DIR, 'predict_ss_rna.py')
 
     cmd = [
         'python', script_path,
@@ -143,7 +150,12 @@ def predict_secondary_structure(input_file, output_dir, dataset_name='bpRNA-1m',
 
     try:
         # Run the prediction
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        child_env = os.environ.copy()
+        child_env['PYTHONPATH'] = REPO_DIR
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, check=True,
+            cwd=REPO_DIR, env=child_env,
+        )
         print("Secondary structure prediction completed successfully!")
         print("\nOutput:")
         print(result.stdout)
@@ -233,7 +245,7 @@ def main():
             for f in os.listdir(ss_dir):
                 if f.endswith('.fasta'):
                     print(f"  {os.path.join(ss_dir, f)}")
-        return
+        return 1
 
     # Run prediction
     success = predict_secondary_structure(
@@ -252,7 +264,9 @@ def main():
         print(f"- Zero-shot predictions use the base pretrained model")
         print(f"- CT files can be visualized with RNA structure viewers")
         print(f"- For novel RNA families, consider trying 'bpRNA-new' or 'RNA3DB' datasets")
+        return 0
+    return 1
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

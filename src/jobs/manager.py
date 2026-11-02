@@ -10,7 +10,12 @@ from typing import Optional, Dict, Any, List
 from enum import Enum
 import os
 import signal
-import tempfile
+import re
+import sys
+
+
+_JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 
 class JobStatus(Enum):
     PENDING = "pending"
@@ -23,10 +28,16 @@ class JobManager:
     """Manages asynchronous job execution."""
 
     def __init__(self, jobs_dir: Path = None):
-        self.jobs_dir = jobs_dir or Path(__file__).parent.parent.parent / "jobs"
+        self.jobs_dir = jobs_dir or Path(
+            os.environ.get("ERNIERNA_JOBS_DIR")
+            or Path(__file__).parent.parent.parent / "jobs"
+        )
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
+        self.jobs_dir = self.jobs_dir.resolve()
         self._running_jobs: Dict[str, subprocess.Popen] = {}
         self._job_threads: Dict[str, threading.Thread] = {}
+        self._cancel_events: Dict[str, threading.Event] = {}
+        self._state_lock = threading.RLock()
 
     def submit_job(
         self,
@@ -70,6 +81,9 @@ class JobManager:
             "progress": {"current": 0, "total": len(batch_inputs) if batch_inputs else 1}
         }
 
+        if batch_inputs is not None and not batch_inputs:
+            raise ValueError("batch_inputs must not be empty")
+        self._cancel_events[job_id] = threading.Event()
         self._save_metadata(job_id, metadata)
 
         # Start job in background
@@ -84,33 +98,37 @@ class JobManager:
     def _start_job(self, job_id: str, script_path: str, args: Dict, job_dir: Path, batch_inputs: List[str] = None):
         """Start job execution in background thread."""
         def run_job():
-            metadata = self._load_metadata(job_id)
-            metadata["status"] = JobStatus.RUNNING.value
-            metadata["started_at"] = datetime.now().isoformat()
-            self._save_metadata(job_id, metadata)
+            with self._job_lock(job_id):
+                metadata = self._load_metadata(job_id)
+                if (
+                    not metadata
+                    or metadata.get("status") in _TERMINAL_STATUSES
+                    or self._is_cancelled(job_id)
+                ):
+                    return
+                metadata["status"] = JobStatus.RUNNING.value
+                metadata["started_at"] = datetime.now().isoformat()
+                self._save_metadata(job_id, metadata)
 
             try:
                 if batch_inputs:
-                    # Batch processing mode
-                    self._run_batch_job(job_id, script_path, args, job_dir, batch_inputs)
+                    results = self._run_batch_job(job_id, script_path, args, job_dir, batch_inputs)
+                    status = self._status_for_results(results)
                 else:
-                    # Single job mode
                     self._run_single_job(job_id, script_path, args, job_dir)
-
-                # Mark as completed
-                metadata = self._load_metadata(job_id)
-                metadata["status"] = JobStatus.COMPLETED.value
+                    status = JobStatus.COMPLETED.value
 
             except Exception as e:
-                metadata = self._load_metadata(job_id)
-                metadata["status"] = JobStatus.FAILED.value
-                metadata["error"] = str(e)
+                status = JobStatus.FAILED.value
+                error = str(e)
+            else:
+                error = None
 
             finally:
-                metadata["completed_at"] = datetime.now().isoformat()
-                self._save_metadata(job_id, metadata)
+                self._finish_job(job_id, status, error)
                 self._running_jobs.pop(job_id, None)
                 self._job_threads.pop(job_id, None)
+                self._cancel_events.pop(job_id, None)
 
         thread = threading.Thread(target=run_job, daemon=True)
         self._job_threads[job_id] = thread
@@ -119,40 +137,20 @@ class JobManager:
     def _run_single_job(self, job_id: str, script_path: str, args: Dict, job_dir: Path):
         """Run a single job."""
         output_dir = job_dir / "outputs"
-
-        # Determine package manager
-        if os.system("command -v mamba >/dev/null 2>&1") == 0:
-            pkg_mgr = "mamba"
-        else:
-            pkg_mgr = "conda"
-
-        # Build command
-        cmd = [
-            pkg_mgr, "run", "-p", str(Path(__file__).parent.parent.parent / "env"),
-            "python", script_path
-        ]
-
-        # Add arguments
-        for key, value in args.items():
-            if value is not None:
-                cmd.extend([f"--{key}", str(value)])
-
-        # Set output directory if not specified
-        if "output" not in args and "output_dir" not in args:
-            output_file = output_dir / f"result_{job_id}.json"
-            cmd.extend(["--output", str(output_file)])
-
-        # Run script
+        cmd = self._build_command(script_path, args, output_dir / f"result_{job_id}")
         log_file = job_dir / "job.log"
         with open(log_file, 'w') as log:
-            process = subprocess.Popen(
-                cmd,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                cwd=str(Path(script_path).parent),
-                preexec_fn=os.setsid  # Create new process group for easier cleanup
-            )
-            self._running_jobs[job_id] = process
+            with self._job_lock(job_id):
+                if self._is_cancelled(job_id):
+                    return
+                process = subprocess.Popen(
+                    cmd,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    cwd=str(Path(script_path).parent),
+                    preexec_fn=os.setsid  # Create new process group for easier cleanup
+                )
+                self._running_jobs[job_id] = process
             returncode = process.wait()
 
         if returncode != 0:
@@ -163,48 +161,50 @@ class JobManager:
         output_dir = job_dir / "outputs"
         results = []
 
-        # Determine package manager
-        if os.system("command -v mamba >/dev/null 2>&1") == 0:
-            pkg_mgr = "mamba"
-        else:
-            pkg_mgr = "conda"
-
         for i, input_file in enumerate(batch_inputs):
+            if self._is_cancelled(job_id):
+                break
             # Update progress
-            metadata = self._load_metadata(job_id)
-            metadata["progress"]["current"] = i
-            self._save_metadata(job_id, metadata)
-
+            with self._job_lock(job_id):
+                metadata = self._load_metadata(job_id)
+                if not metadata or metadata.get("status") in _TERMINAL_STATUSES:
+                    break
+                metadata["progress"]["current"] = i
+                self._save_metadata(job_id, metadata)
             # Build command for this input
-            cmd = [
-                pkg_mgr, "run", "-p", str(Path(__file__).parent.parent.parent / "env"),
-                "python", script_path,
-                "--input", input_file
-            ]
-
-            # Add other arguments
-            for key, value in args.items():
-                if key != "input" and value is not None:
-                    cmd.extend([f"--{key}", str(value)])
-
-            # Set individual output file
-            output_file = output_dir / f"result_{i:03d}_{Path(input_file).stem}.json"
-            cmd.extend(["--output", str(output_file)])
+            output_root = Path(args.get("output_dir")) if args.get("output_dir") else output_dir
+            suffix = ".npz" if Path(script_path).name == "rna_embedding_extraction.py" else ""
+            output_file = output_root / f"result_{i:03d}_{Path(input_file).stem}{suffix}"
+            item_args = dict(args)
+            if Path(script_path).name in {
+                "mrl_prediction.py",
+                "secondary_structure_prediction.py",
+                "closeness_3d_prediction.py",
+                "rna_embedding_extraction.py",
+            }:
+                item_args["output"] = str(output_file)
+            cmd = self._build_command(script_path, item_args, output_file, input_file=input_file)
 
             # Run script for this input
             log_file = job_dir / f"job_{i:03d}.log"
             with open(log_file, 'w') as log:
-                process = subprocess.Popen(
-                    cmd,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    cwd=str(Path(script_path).parent),
-                    preexec_fn=os.setsid
-                )
-                self._running_jobs[f"{job_id}_{i}"] = process
+                with self._job_lock(job_id):
+                    if self._is_cancelled(job_id):
+                        break
+                    process = subprocess.Popen(
+                        cmd,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        cwd=str(Path(script_path).parent),
+                        preexec_fn=os.setsid
+                    )
+                    self._running_jobs[f"{job_id}_{i}"] = process
                 returncode = process.wait()
                 self._running_jobs.pop(f"{job_id}_{i}", None)
 
+            if self._is_cancelled(job_id):
+                results.append({"input": input_file, "status": "cancelled"})
+                break
             if returncode == 0:
                 results.append({
                     "input": input_file,
@@ -218,10 +218,14 @@ class JobManager:
                     "error": f"Process exited with code {returncode}"
                 })
 
-        # Update final progress
-        metadata = self._load_metadata(job_id)
-        metadata["progress"]["current"] = len(batch_inputs)
-        self._save_metadata(job_id, metadata)
+        # Update final progress, unless cancellation is terminal.
+        with self._job_lock(job_id):
+            metadata = self._load_metadata(job_id)
+            if metadata and metadata.get("status") not in _TERMINAL_STATUSES:
+                metadata["progress"]["current"] = len(
+                    [r for r in results if r["status"] in {"success", "failed"}]
+                )
+                self._save_metadata(job_id, metadata)
 
         # Save batch summary
         batch_summary = output_dir / "batch_summary.json"
@@ -230,8 +234,10 @@ class JobManager:
                 "total_inputs": len(batch_inputs),
                 "successful": len([r for r in results if r["status"] == "success"]),
                 "failed": len([r for r in results if r["status"] == "failed"]),
+                "cancelled": len([r for r in results if r["status"] == "cancelled"]),
                 "results": results
             }, f, indent=2)
+        return results
 
     def get_job_status(self, job_id: str) -> Dict[str, Any]:
         """Get status of a submitted job."""
@@ -267,7 +273,9 @@ class JobManager:
             }
 
         # Load results
-        job_dir = self.jobs_dir / job_id
+        job_dir = self._job_dir(job_id)
+        if job_dir is None:
+            return {"status": "error", "error": f"Invalid job id: {job_id}"}
         output_dir = job_dir / "outputs"
 
         # Check if batch job
@@ -276,7 +284,8 @@ class JobManager:
             # Batch job - return summary
             with open(batch_summary) as f:
                 batch_result = json.load(f)
-            return {"status": "success", "result_type": "batch", "result": batch_result}
+            status = "success" if batch_result.get("failed", 0) == 0 and batch_result.get("cancelled", 0) == 0 else "error"
+            return {"status": status, "result_type": "batch", "result": batch_result}
         else:
             # Single job - find output file
             output_files = list(output_dir.glob("*.json"))
@@ -298,7 +307,9 @@ class JobManager:
 
     def get_job_log(self, job_id: str, tail: int = 50) -> Dict[str, Any]:
         """Get log output from a job."""
-        job_dir = self.jobs_dir / job_id
+        job_dir = self._job_dir(job_id)
+        if job_dir is None:
+            return {"status": "error", "error": f"Invalid job id: {job_id}"}
 
         # Find log files
         log_files = list(job_dir.glob("*.log"))
@@ -329,6 +340,16 @@ class JobManager:
 
     def cancel_job(self, job_id: str) -> Dict[str, Any]:
         """Cancel a running job."""
+        with self._job_lock(job_id):
+            metadata = self._load_metadata(job_id)
+            if not metadata:
+                return {"status": "error", "error": f"Job {job_id} not found"}
+            if metadata.get("status") in _TERMINAL_STATUSES:
+                return {"status": "error", "error": f"Job {job_id} already {metadata.get('status')}"}
+            event = self._cancel_events.get(job_id)
+            if event is not None:
+                event.set()
+
         # Cancel main job process
         if job_id in self._running_jobs:
             try:
@@ -358,13 +379,7 @@ class JobManager:
             finally:
                 self._running_jobs.pop(batch_job_id, None)
 
-        # Update metadata
-        metadata = self._load_metadata(job_id)
-        if metadata:
-            metadata["status"] = JobStatus.CANCELLED.value
-            metadata["completed_at"] = datetime.now().isoformat()
-            self._save_metadata(job_id, metadata)
-
+        self._set_terminal_status(job_id, JobStatus.CANCELLED.value)
         return {"status": "success", "message": f"Job {job_id} cancelled"}
 
     def list_jobs(self, status: Optional[str] = None, limit: int = 50) -> Dict[str, Any]:
@@ -410,16 +425,121 @@ class JobManager:
 
         return {"status": "success", "cleaned": cleaned, "message": f"Cleaned {cleaned} jobs older than {days} days"}
 
+    def _job_dir(self, job_id: str) -> Optional[Path]:
+        if not isinstance(job_id, str) or not _JOB_ID_RE.fullmatch(job_id):
+            return None
+        path = (self.jobs_dir / job_id).resolve()
+        if path.parent != self.jobs_dir:
+            return None
+        return path
+
+    def _build_command(self, script_path: str, args: Dict, output_target: Path,
+                       input_file: Optional[str] = None) -> List[str]:
+        """Build a command using only options declared by the target script."""
+        script_path = str(Path(script_path).resolve())
+        configured_python = os.environ.get("ERNIERNA_JOB_PYTHON")
+        python = (
+            configured_python
+            if configured_python
+            and Path(configured_python).is_file()
+            and os.access(configured_python, os.X_OK)
+            else sys.executable
+        )
+        cmd = [python, script_path]
+        if input_file is not None:
+            cmd.extend(["--input", str(input_file)])
+
+        for key, value in args.items():
+            if key == "output_dir" or value is None:
+                continue
+            if key == "embedding_type":
+                continue
+            if key == "mock_mode":
+                cmd.append("--mock-mode" if value else "--real-mode")
+                continue
+            if value is False:
+                continue
+            flag = f"--{key.replace('_', '-')}"
+            if key == "output":
+                cmd.extend([flag, str(output_target)])
+            elif isinstance(value, bool):
+                cmd.append(flag)
+            else:
+                cmd.extend([flag, str(value)])
+
+        if "output" not in args and "output_dir" not in args:
+            cmd.extend(["--output", str(output_target)])
+        return cmd
+
+    def _is_cancelled(self, job_id: str) -> bool:
+        event = self._cancel_events.get(job_id)
+        if event is not None and event.is_set():
+            return True
+        metadata = self._load_metadata(job_id)
+        return bool(metadata and metadata.get("status") == JobStatus.CANCELLED.value)
+
+    @staticmethod
+    def _status_for_results(results: List[Dict[str, Any]]) -> str:
+        if not results:
+            return JobStatus.FAILED.value
+        if any(r.get("status") == "cancelled" for r in results):
+            return JobStatus.CANCELLED.value
+        if any(r.get("status") != "success" for r in results):
+            return JobStatus.FAILED.value
+        return JobStatus.COMPLETED.value
+
+    def _set_terminal_status(self, job_id: str, status: str) -> bool:
+        job_dir = self._job_dir(job_id)
+        if job_dir is None:
+            return False
+        with self._job_lock(job_id):
+            metadata = self._load_metadata(job_id)
+            if not metadata:
+                return False
+            if metadata.get("status") in _TERMINAL_STATUSES:
+                return metadata.get("status") == status
+            metadata["status"] = status
+            metadata["completed_at"] = datetime.now().isoformat()
+            self._save_metadata(job_id, metadata)
+            return True
+
+    def _finish_job(self, job_id: str, status: str, error: Optional[str] = None) -> None:
+        job_dir = self._job_dir(job_id)
+        if job_dir is None:
+            return
+        with self._job_lock(job_id):
+            metadata = self._load_metadata(job_id)
+            if not metadata or metadata.get("status") in _TERMINAL_STATUSES:
+                return
+            metadata["status"] = status
+            metadata["completed_at"] = datetime.now().isoformat()
+            if metadata.get("batch_inputs") is None:
+                progress = metadata.setdefault("progress", {"current": 0, "total": 1})
+                progress["current"] = progress.get("total", 1)
+            if error:
+                metadata["error"] = error
+            self._save_metadata(job_id, metadata)
+
+    def _job_lock(self, job_id: str):
+        return self._state_lock
+
     def _save_metadata(self, job_id: str, metadata: Dict):
         """Save job metadata to disk."""
-        meta_file = self.jobs_dir / job_id / "metadata.json"
+        job_dir = self._job_dir(job_id)
+        if job_dir is None:
+            raise ValueError(f"Invalid job id: {job_id}")
+        meta_file = job_dir / "metadata.json"
         meta_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(meta_file, 'w') as f:
-            json.dump(metadata, f, indent=2)
+        temporary = meta_file.with_suffix(".tmp")
+        temporary.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(meta_file)
 
     def _load_metadata(self, job_id: str) -> Optional[Dict]:
         """Load job metadata from disk."""
-        meta_file = self.jobs_dir / job_id / "metadata.json"
+        job_dir = self._job_dir(job_id)
+        if job_dir is None:
+            return None
+        meta_file = job_dir / "metadata.json"
         if meta_file.exists():
             try:
                 with open(meta_file) as f:

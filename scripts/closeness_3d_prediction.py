@@ -18,12 +18,20 @@ Example:
 # ==============================================================================
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List
-import json
+try:
+    from lib.config import load_config
+    from lib.parsers import _validate_record
+    from lib.runtime import model_python, upstream_env
+except ImportError:
+    from scripts.lib.config import load_config
+    from scripts.lib.parsers import _validate_record
+    from scripts.lib.runtime import model_python, upstream_env
 
 # Essential scientific packages
 import numpy as np
@@ -52,17 +60,21 @@ def load_sequences(file_path: Path) -> List[str]:
         # Check if it's FASTA format
         if content.startswith('>'):
             current_seq = ""
+            record_name = None
             for line in content.split('\n'):
                 line = line.strip()
                 if line.startswith('>'):
                     if current_seq:
+                        _validate_record(record_name or f"sequence_{len(sequences) + 1}", current_seq.upper())
                         sequences.append(current_seq.upper())
+                    record_name = line[1:].strip()
                     current_seq = ""
                 elif line:
                     current_seq += line
 
             # Don't forget the last sequence
             if current_seq:
+                _validate_record(record_name or f"sequence_{len(sequences) + 1}", current_seq.upper())
                 sequences.append(current_seq.upper())
 
         else:
@@ -70,7 +82,9 @@ def load_sequences(file_path: Path) -> List[str]:
             for line in content.split('\n'):
                 line = line.strip()
                 if line and not line.startswith('#'):
-                    sequences.append(line.upper())
+                    sequence = line.upper()
+                    _validate_record(f"sequence_{len(sequences) + 1}", sequence)
+                    sequences.append(sequence)
 
     return sequences
 
@@ -80,6 +94,27 @@ def create_fasta_file(sequences: List[str], fasta_path: Path) -> None:
         for i, seq in enumerate(sequences, 1):
             f.write(f">sequence_{i}\n")
             f.write(f"{seq}\n")
+
+
+def input_record_names(input_file: Path) -> List[str]:
+    """Return sanitized upstream output stems in input order."""
+    text = Path(input_file).read_text(encoding="utf-8")
+    if text.lstrip().startswith(">"):
+        names = [
+            line[1:].strip()
+            for line in text.splitlines()
+            if line.startswith(">")
+        ]
+    else:
+        names = [
+            f"sequence_{index}"
+            for index, line in enumerate(
+                line for line in text.splitlines() if line.strip() and not line.startswith("#")
+            )
+        ]
+    sanitized = ["".join(c if c.isalnum() else "_" for c in name) for name in names]
+    return [name or f"sequence_{index}" for index, name in enumerate(sanitized)]
+
 
 def save_closeness_map(closeness_map: np.ndarray, output_path: Path) -> None:
     """Save closeness map to NPY file."""
@@ -167,6 +202,21 @@ def create_mock_predictions(sequences: List[str], output_dir: Path, visualize: b
 
     return output_files
 
+
+def move_requested_map(paths: List[str], requested_output: Optional[Path]) -> List[str]:
+    """Honor an explicit single-map output path without changing directory outputs."""
+    if not requested_output or not paths:
+        return paths
+    target = Path(requested_output)
+    if Path(paths[0]).resolve() == target.resolve():
+        return paths
+    if target.exists():
+        raise FileExistsError(f"Requested output already exists: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(paths[0]), str(target))
+    paths[0] = str(target)
+    return paths
+
 def get_repo_script_path() -> Path:
     """Get path to the repo 3D closeness prediction script."""
     repo_path = Path(__file__).parent.parent / "repo" / "ERNIE-RNA" / "predict_3d_clossness.py"
@@ -183,26 +233,51 @@ def run_real_prediction(input_file: Path, output_dir: Path, device: str, visuali
     # Map device parameter
     device_arg = device if device.startswith('cpu') else device.replace(':', ':')
 
-    # Create temporary FASTA file from input
-    with tempfile.NamedTemporaryFile(mode='w', suffix='.fasta', delete=False) as temp_fasta:
-        sequences = load_sequences(input_file)
-        create_fasta_file(sequences, Path(temp_fasta.name))
-        fasta_path = temp_fasta.name
+    output_dir.mkdir(parents=True, exist_ok=True)
+    source_text = Path(input_file).read_text(encoding="utf-8")
+    if source_text.lstrip().startswith(">"):
+        upstream_fasta = source_text
+    else:
+        sequences = load_sequences(Path(input_file))
+        upstream_fasta = "".join(
+            f">sequence_{index}\n{sequence}\n"
+            for index, sequence in enumerate(sequences)
+        )
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        suffix=".fasta",
+        prefix=".ernierna_3d_",
+        dir=output_dir,
+        delete=False,
+        encoding="utf-8",
+    ) as temporary:
+        temporary.write(upstream_fasta)
+        upstream_input = Path(temporary.name)
+
+    cmd = [
+        model_python(), str(script_path),
+        '--input_rna_file', str(upstream_input.resolve()),
+        '--device', device_arg,
+        '--output_dir', str(output_dir)
+    ]
+
+    if visualize:
+        cmd.extend([
+            '--visualize',
+            '--plot_dir', str(Path(output_dir) / "closeness_plots"),
+        ])
+
+    print(f"Running command: {' '.join(cmd)}")
 
     try:
-        cmd = [
-            'python', str(script_path),
-            '--input_rna_file', fasta_path,
-            '--device', device_arg,
-            '--output_dir', str(output_dir)
-        ]
-
-        if visualize:
-            cmd.append('--visualize')
-
-        print(f"Running command: {' '.join(cmd)}")
-
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=str(script_path.parent),
+            env=upstream_env(script_path),
+        )
         print("3D closeness prediction completed successfully!")
 
         if result.stdout:
@@ -216,11 +291,9 @@ def run_real_prediction(input_file: Path, output_dir: Path, device: str, visuali
         print(f"stdout: {e.stdout}")
         print(f"stderr: {e.stderr}")
         return False
-
     finally:
-        # Clean up temporary file
         try:
-            os.unlink(fasta_path)
+            upstream_input.unlink()
         except OSError:
             pass
 
@@ -253,17 +326,31 @@ def run_closeness_3d_prediction(
         >>> print(result['output_dir'])
     """
     # Setup
-    input_file = Path(input_file)
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    input_file = Path(input_file).expanduser().resolve()
+    if "config_file" in kwargs:
+        file_config = load_config(kwargs.pop("config_file"))
+        config = {**file_config, **(config or {})}
+    if "mock_mode" in kwargs:
+        kwargs["use_mock_mode"] = bool(kwargs.pop("mock_mode"))
+    explicit = kwargs.pop("use_mock_mode", None)
+    requested_output = kwargs.pop("output_file", None)
+    config = {**DEFAULT_CONFIG, **(config or {})}
+    if explicit is not None:
+        config["use_mock_mode"] = explicit
+    config.update(kwargs)
 
     if not input_file.exists():
         raise FileNotFoundError(f"Input file not found: {input_file}")
 
     # Setup output directory
-    if output_dir is None:
-        output_dir = Path(f"results/3d_closeness_{input_file.stem}")
+    if output_dir is None and requested_output:
+        output_dir = Path(requested_output).expanduser().resolve().parent
+    elif output_dir is None:
+        output_dir = Path(f"results/3d_closeness_{input_file.stem}").resolve()
     else:
-        output_dir = Path(output_dir)
+        output_dir = Path(output_dir).expanduser().resolve()
+    if requested_output is not None:
+        requested_output = Path(requested_output).expanduser().resolve()
 
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -283,11 +370,11 @@ def run_closeness_3d_prediction(
     for i, seq in enumerate(sequences, 1):
         print(f"  Sequence {i}: Length {len(seq)}")
 
-    # Try real prediction first, fall back to mock
+    use_mock_mode = config.get("use_mock_mode", False)
     success = False
     result_files = {}
 
-    if not config.get("use_mock_mode", False):
+    if not use_mock_mode:
         try:
             print("Attempting real ERNIE-RNA 3D closeness prediction...")
             success = run_real_prediction(
@@ -297,26 +384,44 @@ def run_closeness_3d_prediction(
 
             if success:
                 # Scan output directory for generated files
-                map_files = list(output_dir.glob("*_3d_closeness.npy"))
-                viz_files = list(output_dir.glob("*_viz.txt"))
+                found_maps = {
+                    path.name: path
+                    for path in output_dir.glob("*_closeness_pred.npy")
+                }
+                map_files = [
+                    found_maps[f"{name}_closeness_pred.npy"]
+                    for name in input_record_names(input_file)
+                    if f"{name}_closeness_pred.npy" in found_maps
+                ]
+                map_files.extend(
+                    path
+                    for name, path in sorted(found_maps.items())
+                    if path not in map_files
+                )
+                viz_files = list(output_dir.glob("*_closeness_pred.png"))
 
                 result_files = {
                     "closeness_maps": [str(f) for f in map_files],
                     "visualizations": [str(f) for f in viz_files]
                 }
+                if not map_files:
+                    raise RuntimeError("Real 3D closeness prediction produced no maps")
+                result_files["closeness_maps"] = move_requested_map(
+                    result_files["closeness_maps"],
+                    Path(requested_output) if requested_output else None,
+                )
+            else:
+                raise RuntimeError("Real 3D closeness prediction returned failure")
 
         except Exception as e:
-            print(f"Real prediction failed: {e}")
-            success = False
+            raise RuntimeError(f"Real 3D closeness prediction failed: {e}") from e
 
-    # Use mock mode if real prediction failed or was requested
-    if not success or config.get("use_mock_mode", False):
-        if not success:
-            print("Falling back to mock mode...")
-        else:
-            print("Using mock mode as requested...")
-
+    if use_mock_mode:
+        print("Using mock mode as requested...")
         result_files = create_mock_predictions(sequences, output_dir, config['visualize'])
+        result_files["closeness_maps"] = move_requested_map(
+            result_files["closeness_maps"], Path(requested_output) if requested_output else None
+        )
         print(f"Mock prediction completed! Files in: {output_dir}")
 
     # Load and analyze results
@@ -371,16 +476,18 @@ def main():
                        help='Computing device (cpu or cuda:0)')
     parser.add_argument('--visualize', action='store_true',
                        help='Create text visualizations of closeness maps')
-    parser.add_argument('--mock-mode', action='store_true',
-                       help='Force mock mode (useful for testing)')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--mock-mode', action='store_true',
+                      help='Force mock mode (useful for testing)')
+    mode.add_argument('--real-mode', action='store_true',
+                      help='Require real model inference')
 
     args = parser.parse_args()
 
     # Load config if provided
     config = None
     if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
+        config = load_config(args.config)
 
     # Override with command line arguments
     overrides = {}
@@ -390,6 +497,8 @@ def main():
         overrides['visualize'] = True
     if args.mock_mode:
         overrides['use_mock_mode'] = True
+    if args.real_mode:
+        overrides['use_mock_mode'] = False
 
     try:
         # Run 3D closeness prediction

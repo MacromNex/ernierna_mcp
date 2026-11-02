@@ -43,7 +43,7 @@
 **Inputs:**
 | Name | Type | Format | Description |
 |------|------|--------|-------------|
-| input_file | file | txt | RNA sequences (one per line) |
+| input_file | file | txt/fasta | RNA sequences |
 | config | file | json | Optional configuration |
 
 **Outputs:**

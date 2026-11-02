@@ -22,13 +22,15 @@ import argparse
 import torch
 import numpy as np
 
-# Add the repo source to path for imports
-sys.path.append(os.path.join(os.path.dirname(__file__), '../repo/ERNIE-RNA'))
+# Add the pinned upstream source to the front of the import path.
+REPO_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'repo', 'ERNIE-RNA'))
+sys.path.insert(0, REPO_DIR)
 
 from src.ernie_rna.tasks.ernie_rna import *
 from src.ernie_rna.models.ernie_rna import *
 from src.ernie_rna.criterions.ernie_rna import *
 from src.utils import ErnieRNAOnestage, read_text_file, load_pretrained_ernierna, prepare_input_for_ernierna
+from extract_embedding import extract_embedding_of_ernierna, extract_attnmap_of_ernierna
 
 
 def seq_to_index(sequences):
@@ -111,33 +113,37 @@ def extract_rna_embeddings(sequences, device='cpu', checkpoint_path='./checkpoin
         return mock_results
 
     try:
-        # Use the correct function signature
-        arg_overrides = {'device': device}
-        model = load_pretrained_ernierna(model_path, arg_overrides)
-        model.eval()
+        arg_overrides = {'data': os.path.join(REPO_DIR, 'src', 'dict')}
+        print("Extracting CLS and token embeddings...")
+        cls_embeddings = extract_embedding_of_ernierna(
+            sequences,
+            if_cls=True,
+            arg_overrides=arg_overrides,
+            pretrained_model_path=model_path,
+            device=device,
+        )
+        token_embeddings = extract_embedding_of_ernierna(
+            sequences,
+            if_cls=False,
+            arg_overrides=arg_overrides,
+            pretrained_model_path=model_path,
+            device=device,
+        )
+        print("Extracting attention maps...")
+        attention_maps = extract_attnmap_of_ernierna(
+            sequences,
+            arg_overrides=arg_overrides,
+            pretrained_model_path=model_path,
+            device=device,
+        )
     except Exception as e:
-        print(f"Error loading model: {e}")
+        print(f"Error loading/extracting model: {e}")
         return None
 
-    # Prepare input
-    rna_input = torch.tensor(rna_index, dtype=torch.long)
-    if device.startswith('cuda'):
-        rna_input = rna_input.cuda()
-
-    # Extract features
-    print("Extracting features...")
-    with torch.no_grad():
-        features = model(rna_input, features_only=True, return_all_hiddens=True)
-
-        # Get different types of embeddings
-        cls_embeddings = features['encoder_out'][0][0, :, :]  # CLS token embeddings
-        token_embeddings = features['encoder_out'][0][1:, :, :]  # Token-level embeddings
-        attention_maps = features.get('encoder_attention', None)  # Attention maps
-
     results = {
-        'cls_embeddings': cls_embeddings.cpu().numpy(),
-        'token_embeddings': token_embeddings.cpu().numpy(),
-        'attention_maps': attention_maps.cpu().numpy() if attention_maps is not None else None,
+        'cls_embeddings': cls_embeddings,
+        'token_embeddings': token_embeddings,
+        'attention_maps': attention_maps,
         'sequence_lengths': rna_len_lst,
         'sequences': sequences
     }
@@ -158,37 +164,43 @@ def main():
                         help='Path to ERNIE-RNA checkpoint directory')
 
     args = parser.parse_args()
+    input_path = os.path.abspath(args.input)
+    output_path = os.path.abspath(args.output)
+    checkpoint_path = os.path.abspath(args.checkpoint)
 
     # Read input sequences
-    print(f"Reading RNA sequences from: {args.input}")
+    print(f"Reading RNA sequences from: {input_path}")
     try:
-        with open(args.input, 'r') as f:
+        with open(input_path, 'r') as f:
             sequences = [line.strip() for line in f if line.strip()]
         print(f"Loaded {len(sequences)} sequences")
     except FileNotFoundError:
-        print(f"Error: Input file {args.input} not found")
-        return
+        print(f"Error: Input file {input_path} not found")
+        return 1
 
     # Extract embeddings
-    results = extract_rna_embeddings(sequences, args.device, args.checkpoint)
+    results = extract_rna_embeddings(sequences, args.device, checkpoint_path)
+    if results is None:
+        print("Error: RNA embedding extraction failed")
+        return 1
 
-    if results is not None:
-        # Save results
-        print(f"Saving embeddings to: {args.output}")
-        np.savez(args.output, **results)
+    # Save results
+    print(f"Saving embeddings to: {output_path}")
+    np.savez(output_path, **results)
 
-        # Print summary
-        print("\n=== Embedding Summary ===")
-        print(f"CLS embeddings shape: {results['cls_embeddings'].shape}")
-        print(f"Token embeddings shape: {results['token_embeddings'].shape}")
-        if results['attention_maps'] is not None:
-            print(f"Attention maps shape: {results['attention_maps'].shape}")
+    # Print summary
+    print("\n=== Embedding Summary ===")
+    print(f"CLS embeddings shape: {results['cls_embeddings'].shape}")
+    print(f"Token embeddings shape: {results['token_embeddings'].shape}")
+    if results['attention_maps'] is not None:
+        print(f"Attention maps shape: {results['attention_maps'].shape}")
 
-        print(f"\nSequence details:")
-        for i, seq in enumerate(sequences):
-            print(f"  Sequence {i+1}: Length {len(seq)}")
-            print(f"    {seq[:50]}{'...' if len(seq) > 50 else ''}")
+    print(f"\nSequence details:")
+    for i, seq in enumerate(sequences):
+        print(f"  Sequence {i+1}: Length {len(seq)}")
+        print(f"    {seq[:50]}{'...' if len(seq) > 50 else ''}")
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())
