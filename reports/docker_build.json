@@ -1,0 +1,30 @@
+{
+  "mcp_name": "ernierna_mcp",
+  "image": "ernierna_mcp:latest",
+  "image_size": "not built",
+  "gpu": true,
+  "docker_args": ["--gpus", "all", "--ipc=host"],
+  "docker_volumes": [],
+  "weights_baked": [
+    "planned (Dockerfile written, not yet built): ERNIE-RNA_pretrain.pt (1.0 GB), ERNIE-RNA_3D_closeness_attnmap_dp16_finetuned.pt, ERNIE-RNA-UTR_ML_CNN_checkpoint.pt, 6x ERNIE-RNA_attn-map_*ss_prediction*_checkpoint.pt (~4.1 GB total, authors' Google Drive, direct-download URLs verified) into /app/repo/ERNIE-RNA/checkpoint/"
+  ],
+  "smoke_test": {
+    "initialize": "not run",
+    "tools_list": 0,
+    "sync_call": {"tool": "n/a", "result": "fail", "evidence": "image not built: host root filesystem full (/dev/nvme0n1p3 1.8T, 0-40 MB free) while 6 agents build concurrently"},
+    "async_job": {"tool": "n/a", "result": "n/a"}
+  },
+  "build_progress": [
+    "fairseq 0.12.2 (no cp310 wheel) compiles in /app/env with conda gcc/gxx 11, torch 2.0.1+cu118, torchaudio 2.0.2 (needed, otherwise fairseq pulls the latest torch), cython 3.0.9, pip<24.1 (omegaconf 2.0.6 metadata): verified, the build got past this layer",
+    "Weights layer first failed because the base image has no curl (switched to wget); rebuild was then stopped by the full disk"
+  ],
+  "known_issues": [
+    "Mock-only at the code level, so even a working image would not run the model through MCP tools: every script defaults to use_mock_mode=True (scripts/*_prediction.py:36-41, rna_embedding_extraction.py:40), the server passes mock_mode=... (src/server.py:159, 214, 272, 329) but the scripts read the key use_mock_mode, so sync tools always return mock output; configs/*_config.json nest use_mock_mode under 'processing'/'general', so they don't override it either.",
+    "All submit_* tools pass '--output_dir' and '--mock_mode True' (src/server.py:389-571), which the script CLIs (--output, --mock-mode store_true) reject with an argparse error.",
+    "rna_embedding_extraction.py:134 does 'from src.utils import load_pretrained_ernierna' after the server already imported its own 'src' package (src/server.py:24), so the import resolves to the MCP's src and fails -> mock fallback.",
+    "Repo scripts are launched with relative './checkpoint/...' and './src/dict/' paths (repo/ERNIE-RNA/predict_ss_rna.py:283-293) but the subprocess cwd is /app or /app/scripts, not repo/ERNIE-RNA.",
+    "Locally the checkpoints were never downloaded (only the *.txt link files are present) and env/ (py3.10) has no torch/fairseq, so local runs were always mock as well.",
+    "In-process tools print to stdout (non-JSON lines on the MCP stream)."
+  ],
+  "status": "failed"
+}
